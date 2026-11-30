@@ -74,8 +74,9 @@ database/03_security/050_workflow_grid_grants.sql
 database/01_schema/100_screen_field_metadata_schema.sql
 database/04_seed/050_screen_field_metadata_seed.sql
 database/02_programability/140_screen_field_metadata_programmability.sql
-database/02_programability/150_workflow_dashboard_view.sql
 database/03_security/060_screen_field_metadata_grants.sql
+
+database/02_programability/150_workflow_dashboard_view.sql
 database/03_security/070_workflow_dashboard_grants.sql
 
 # --- 5. Validation ---
