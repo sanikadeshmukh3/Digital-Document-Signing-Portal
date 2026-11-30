@@ -1,5 +1,6 @@
 # Local database credentials
 build/.env
+app/.env
 
 # Build workspace and logs
 .build-work/
