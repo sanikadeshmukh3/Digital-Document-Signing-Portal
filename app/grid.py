@@ -113,7 +113,7 @@ def decode_cursor(cursor):
         start = payload["s"]
         start = datetime.fromisoformat(start) if start is not None else None
         workflow_id = int(payload["id"])
-    except (binascii.Error, ValueError, KeyError, TypeError, UnicodeDecodeError):
+    except (binascii.Error, json.JSONDecodeError, ValueError, KeyError, TypeError, UnicodeDecodeError):
         raise GridRequestError("cursor is not valid.")
     return start, workflow_id
 
@@ -161,12 +161,12 @@ def _convert(name, raw, kind):
     if kind is int:
         try:
             return int(raw)
-        except ValueError:
+        except (TypeError, ValueError):
             raise GridRequestError(f"{name} must be a whole number.")
     if kind is datetime:
         try:
             return datetime.fromisoformat(raw)
-        except ValueError:
+        except (TypeError, ValueError):
             raise GridRequestError(f"{name} must be a date like 2026-11-30.")
     return raw
 
@@ -193,7 +193,9 @@ def build_where(query_params):
             continue
         value = _convert(name, raw, kind)
         if operator == "LIKE":
-            clauses.append(f"{column} LIKE %s")
+            # ESCAPE is explicit so literal %, _, and \ remain literal even
+            # if SQL mode differs between environments.
+            clauses.append(f"{column} LIKE %s ESCAPE '\\\\'")
             params.append(f"%{_escape_like(value)}%")
         else:
             clauses.append(f"{column} {operator} %s")
@@ -201,13 +203,18 @@ def build_where(query_params):
 
     date_field = query_params.get("dateField")
     date_mode = query_params.get("dateMode")
-    if date_field or date_mode:
+    if bool(date_field) != bool(date_mode):
+        raise GridRequestError("dateField and dateMode must be supplied together.")
+
+    if date_field:
         if date_field not in DATE_FIELDS:
             raise GridRequestError(
-                "dateField must be one of: " + ", ".join(sorted(DATE_FIELDS)) + ".")
+                "dateField must be one of: " + ", ".join(sorted(DATE_FIELDS)) + "."
+            )
         if date_mode not in DATE_MODES:
             raise GridRequestError(
-                "dateMode must be one of: " + ", ".join(sorted(DATE_MODES)) + ".")
+                "dateMode must be one of: " + ", ".join(sorted(DATE_MODES)) + "."
+            )
         clauses.append("(" + DATE_MODES[date_mode].format(col=date_field) + ")")
 
     return clauses, params

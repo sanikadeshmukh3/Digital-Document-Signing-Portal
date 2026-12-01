@@ -2,6 +2,11 @@
 
 Connects as the application login (APP_DB_USER), which holds only the
 document_portal_app role. Every value is passed as a bound parameter.
+
+Important transaction boundary:
+- SELECTs are executed here.
+- Application-facing state-changing stored procedures own their own
+  START TRANSACTION / COMMIT / ROLLBACK logic in MySQL.
 """
 import os
 
@@ -23,22 +28,35 @@ def get_connection():
 
 
 def call_procedure(name, args):
-    """CALL a stored procedure and return the rows of its result sets."""
+    """CALL a stored procedure and return the rows of its result sets.
+    The protected write procedures in this project commit/rollback internally,
+    so this function intentionally does not create a second transaction.
+    """
     conn = get_connection()
+    cur = None
     try:
         cur = conn.cursor(dictionary=True)
         cur.callproc(name, args)
-        return [row for result in cur.stored_results() for row in result.fetchall()]
+        return [
+            row
+            for result in cur.stored_results()
+            for row in result.fetchall()
+        ]
     finally:
+        if cur is not None:
+            cur.close()
         conn.close()
 
 
 def query(sql, params):
     """Run one SELECT. `params` are bound, never pasted into `sql`."""
     conn = get_connection()
+    cur = None
     try:
         cur = conn.cursor(dictionary=True)
         cur.execute(sql, params)
         return cur.fetchall()
     finally:
+        if cur is not None:
+            cur.close()
         conn.close()
