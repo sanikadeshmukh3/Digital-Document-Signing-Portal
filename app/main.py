@@ -18,10 +18,21 @@ from urllib.parse import urlencode
 import mysql.connector
 from fastapi import Body, FastAPI, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
+from fastapi.middleware.cors import CORSMiddleware
 
 from app import db, grid
 
 app = FastAPI(title="Document Signing Portal API", version="1.1.0")
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://127.0.0.1:5173",
+        "http://localhost:5173",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 # MySQL error numbers
 SIGNAL_ERRNO = 1644                       # our SIGNAL SQLSTATE '45000'

@@ -16,3 +16,6 @@ __pycache__/
 # macOS
 .DS_Store
 .venv
+
+frontend/node_modules/
+frontend/.env
