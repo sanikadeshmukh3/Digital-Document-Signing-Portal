@@ -62,8 +62,9 @@ def test_filter_values_are_bound_not_pasted():
 
 def test_like_wildcards_in_user_text_are_escaped():
     clauses, params = grid.build_where({"title": "50%_off"})
-    assert clauses == ["DocumentTitle LIKE %s"]
-    assert params == ["%50\\%\\_off%"]
+
+    assert clauses == ["DocumentTitle LIKE %s ESCAPE '\\\\'"]
+    assert params == [r"%50\%\_off%"]
 
 
 def test_numeric_filter_must_be_a_number():
