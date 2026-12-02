@@ -4,7 +4,7 @@ function formatDate(value) {
   return Number.isNaN(d.getTime()) ? value : d.toLocaleString();
 }
 
-export default function WorkflowGrid({ rows, total, loading, error, hasMore, onLoadMore }) {
+export default function WorkflowGrid({ rows, total, loading, error, hasMore, onLoadMore, onSelectWorkflow }) {
   if (error) return <div className="state state--error">{error}</div>;
   if (!loading && rows.length === 0) return <div className="state">No workflows matched the current filters.</div>;
 
@@ -23,7 +23,7 @@ export default function WorkflowGrid({ rows, total, loading, error, hasMore, onL
           </thead>
           <tbody>
             {rows.map((row) => (
-              <tr key={row.WorkflowID}>
+              <tr key={row.WorkflowID} className="workflow-row" onClick={() => onSelectWorkflow(row.WorkflowID)}>
                 <td>#{row.WorkflowID}</td>
                 <td>{row.DocumentTitle}</td>
                 <td><span className="status-pill">{row.WorkflowStatusName || row.WorkflowStatusCode}</span></td>

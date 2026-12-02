@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
-import { getDashboardMetrics, getWorkflowCount, getWorkflows } from "../api";
+import { getDashboardMetrics, getWorkflowCount, getWorkflows, getWorkflowDetail } from "../api";
 import MetricCard from "./MetricCard";
 import WorkflowFilters from "./WorkflowFilters";
 import WorkflowGrid from "./WorkflowGrid";
+import WorkflowDetail from "./WorkflowDetail";
 
 const PAGE_SIZE = 20;
 
@@ -19,6 +20,10 @@ export default function Dashboard() {
   const [hasMore, setHasMore] = useState(false);
   const [gridLoading, setGridLoading] = useState(false);
   const [gridError, setGridError] = useState("");
+  const [selectedWorkflowId, setSelectedWorkflowId] = useState(null);
+  const [workflowDetail, setWorkflowDetail] = useState([]);
+  const [detailLoading, setDetailLoading] = useState(false);
+  const [detailError, setDetailError] = useState("");
 
   useEffect(() => {
     getDashboardMetrics()
@@ -57,6 +62,29 @@ export default function Dashboard() {
     finally { setGridLoading(false); }
   }
 
+  async function openWorkflowDetail(workflowId) {
+    try {
+      setSelectedWorkflowId(workflowId);
+      setDetailLoading(true);
+      setDetailError("");
+
+      const data = await getWorkflowDetail(workflowId);
+
+      setWorkflowDetail(data.rows || []);
+    } catch (error) {
+      setDetailError(error.message);
+      setWorkflowDetail([]);
+    } finally {
+      setDetailLoading(false);
+    }
+  }
+
+  function closeWorkflowDetail() {
+    setSelectedWorkflowId(null);
+    setWorkflowDetail([]);
+    setDetailError("");
+  }
+
   function handleMetricClick(metric) {
     const drilldown = metric.drilldown || {};
     setSelectedMetricCode(metric.code);
@@ -90,7 +118,8 @@ export default function Dashboard() {
         <div className="section-heading"><div><h2>Search Workflows</h2><p>Manual filters use the same paged endpoint as dashboard drill-down.</p></div></div>
         <WorkflowFilters filters={draftFilters} onChange={setDraftFilters} onApply={applyManualFilters} onReset={resetFilters} />
       </section>
-      <WorkflowGrid rows={rows} total={total} loading={gridLoading} error={gridError} hasMore={hasMore} onLoadMore={loadMore} />
+      <WorkflowGrid rows={rows} total={total} loading={gridLoading} error={gridError} hasMore={hasMore} onLoadMore={loadMore} onSelectWorkflow={openWorkflowDetail} />
+      <WorkflowDetail workflowId={selectedWorkflowId} rows={workflowDetail} loading={detailLoading} error={detailError} onClose={closeWorkflowDetail} />
     </div>
   );
 }

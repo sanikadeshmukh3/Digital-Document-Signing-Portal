@@ -24,3 +24,7 @@ function qs(params = {}) {
 export const getDashboardMetrics = () => request("/api/dashboard/daily");
 export const getWorkflows = (params = {}) => request(`/api/workflows${qs(params) ? `?${qs(params)}` : ""}`);
 export const getWorkflowCount = (params = {}) => request(`/api/workflows/count${qs(params) ? `?${qs(params)}` : ""}`);
+
+export function getWorkflowDetail(workflowId) {
+  return request(`/api/workflows/${workflowId}/detail`);
+}
