@@ -2,7 +2,9 @@
 
 A MySQL database implementation for managing document versions, approval workflows, participant assignments, electronic-signature records, lifecycle state transitions, authorization rules, audit history, and reporting.
 
-This project is a **database implementation project**. A production web/mobile application, external e-signature provider, email delivery, cloud storage, and external authentication are outside the current scope.
+This project is primarily a **database implementation project**, with a lightweight application-service and dashboard layer used to demonstrate database-backed operational workflows.
+
+The current implementation includes a FastAPI application service and React dashboard for operational metrics, paged workflow retrieval, filtering, drill-down, and workflow-detail viewing. A production-ready web/mobile application, external e-signature provider, email delivery, cloud storage, and external authentication remain outside the current scope.
 
 ## Repository
 
@@ -40,6 +42,14 @@ The database supports:
 - Transaction rollback and exception handling
 - MySQL roles and grants
 - Build, seed, validation, and demonstration scripts
+- FastAPI application-service layer
+- Metadata-driven application endpoints
+- Daily operational dashboard metrics
+- Dynamic workflow filtering
+- Keyset-paged workflow grid retrieval
+- Dashboard-to-grid drill-down
+- React dashboard
+- Workflow-detail viewing
 
 ---
 
@@ -85,59 +95,39 @@ Digital-Document-Signing-Portal/
 │
 ├── README.md
 ├── requirements.txt
+├── pytest.ini
+│
+├── app/
+│   ├── __init__.py
+│   ├── main.py
+│   ├── db.py
+│   ├── grid.py
+│   ├── .env.example
+│   └── .env                 # local only; do not commit
+│
+├── tests/
+│   ├── conftest.py
+│   ├── test_api.py
+│   └── test_grid.py
+│
+├── frontend/
+│   ├── package.json
+│   ├── vite.config.js
+│   ├── .env.example
+│   └── src/
+│       ├── App.jsx
+│       ├── api.js
+│       ├── main.jsx
+│       ├── styles.css
+│       └── components/
+│           ├── Dashboard.jsx
+│           ├── MetricCard.jsx
+│           ├── WorkflowFilters.jsx
+│           ├── WorkflowGrid.jsx
+│           └── WorkflowDetail.jsx
 │
 ├── build/
-│   ├── build_database.py
-│   ├── build_database.sh
-│   ├── config.example.env
-│   └── modules/
-│       ├── __init__.py
-│       ├── github_manager.py
-│       ├── database_manager.py
-│       ├── deployment_engine.py
-│       └── build_logger.py
-│
-├── database/
-│   ├── 00_create_database.sql
-│   │
-│   ├── 01_schema/
-│   │   ├── 010_reference_tables.sql
-│   │   ├── 020_core_tables.sql
-│   │   ├── 030_relationship_tables.sql
-│   │   └── 040_constraints_indexes.sql
-│   │
-│   ├── 02_programability/
-│   │   ├── 010_views.sql
-│   │   ├── 020_functions.sql
-│   │   ├── 030_procedures.sql
-│   │   └── 040_triggers.sql
-│   │
-│   ├── 03_security/
-│   │   ├── 010_roles.sql
-│   │   └── 020_grants.sql
-│   │
-│   ├── 04_seed/
-│   │   ├── 010_reference_data.sql
-│   │   └── 020_sample_data.sql
-│   │
-│   ├── 05_validation/
-│   │   ├── 010_object_validation.sql
-│   │   ├── 020_data_validation.sql
-│   │   └── 030_smoke_tests.sql
-│   │
-│   ├── 06_demo_tests/
-│   │   ├── 010_exception_transaction_tests.sql
-│   │   └── 020_positive_lifecycle_tests.sql
-│   │
-│   └── manifest.txt
-│
-└── docs/
-    ├── Functional Requirements Document
-    ├── Technical Design Document
-    ├── ERD
-    └── demo_evidence/
-        ├── build_logs/
-        └── validation/
+...
 ```
 
 > Note: the current repository uses the directory name `02_programability`. If this directory is renamed to `02_programmability`, the manifest, README, and any build references must be updated together.
@@ -153,6 +143,8 @@ The build requires:
 - MySQL server
 - MySQL command-line client
 - Bash-compatible shell for `build_database.sh`
+- Node.js
+- npm
 
 Verify the required tools:
 
@@ -160,6 +152,8 @@ Verify the required tools:
 git --version
 python3 --version
 mysql --version
+node --version
+npm --version
 ```
 
 Confirm that the MySQL server is running and reachable before starting the build.
@@ -201,7 +195,12 @@ python -m pip install -r requirements.txt
 ```text
 mysql-connector-python
 python-dotenv
-```
+fastapi
+uvicorn
+pytest
+httpx
+
+And make sure those packages are actually in `requirements.txt`.
 
 The `.venv/` directory should not be committed to Git.
 
@@ -880,7 +879,669 @@ ORDER BY EventDateTime, AuditLogID;
 
 ---
 
-# 25. Clean Reproduction Procedure
+# 25. Application Service and React Dashboard
+
+The project includes a lightweight application layer used to demonstrate the operational database through an HTTP API and React dashboard.
+
+The runtime architecture is:
+
+```text
+MySQL Database
+      ↓
+FastAPI Application Service
+      ↓
+React Dashboard
+```
+
+The React application never connects directly to MySQL. All database access is performed through the FastAPI application service.
+
+---
+
+## 25.1 Application Database Login
+
+The FastAPI application uses a dedicated MySQL login that receives the `document_portal_app` role.
+
+The `document_portal_app` account itself is defined as a locked MySQL account and is used as a role rather than as the direct application login.
+
+If the application login does not already exist, create it as an administrative MySQL user:
+
+```sql
+CREATE USER 'document_portal_app_login'@'localhost'
+IDENTIFIED BY 'replace_with_local_secret';
+
+GRANT 'document_portal_app'@'%'
+TO 'document_portal_app_login'@'localhost';
+
+SET DEFAULT ROLE 'document_portal_app'@'%'
+TO 'document_portal_app_login'@'localhost';
+```
+
+Configure the local application connection in:
+
+```text
+app/.env
+```
+
+Example:
+
+```env
+APP_DB_HOST=127.0.0.1
+APP_DB_PORT=3306
+APP_DB_USER=document_portal_app_login
+APP_DB_PASSWORD=replace_with_local_secret
+APP_DB_NAME=document_portal_upgrade_demo
+```
+
+Do not commit `app/.env` or any real database credentials to source control.
+
+Verify the application login manually:
+
+```bash
+mysql \
+  --host=127.0.0.1 \
+  --port=3306 \
+  --user=document_portal_app_login \
+  -p \
+  document_portal_upgrade_demo
+```
+
+Useful verification queries:
+
+```sql
+SELECT CURRENT_USER();
+SELECT CURRENT_ROLE();
+
+SELECT *
+FROM vw_WorkflowGrid
+LIMIT 1;
+
+CALL sp_get_indicator_values('WORKFLOW_STATUS');
+```
+
+---
+
+## 25.2 Run Application Tests
+
+Python application-service tests are stored separately from the SQL database validation scripts.
+
+Current test structure:
+
+```text
+tests/
+├── conftest.py
+├── test_api.py
+└── test_grid.py
+```
+
+From the repository root, activate the virtual environment:
+
+```bash
+source .venv/bin/activate
+```
+
+Then run:
+
+```bash
+python -m pytest -q
+```
+
+Using:
+
+```bash
+python -m pytest
+```
+
+instead of calling `pytest` directly is recommended when Anaconda or another Python installation is present, because it guarantees that pytest runs with the active virtual environment's Python interpreter.
+
+The current application test suite reports:
+
+```text
+75 passed
+```
+
+Warnings related to Starlette/httpx compatibility or deprecated MySQL Connector methods may appear without causing test failures.
+
+---
+
+## 25.3 Start the FastAPI Application Service
+
+From the repository root, with the Python virtual environment active:
+
+```bash
+python -m uvicorn app.main:app --reload
+```
+
+The application service runs at:
+
+```text
+http://127.0.0.1:8000
+```
+
+Swagger/OpenAPI documentation is available at:
+
+```text
+http://127.0.0.1:8000/docs
+```
+
+A simple health check is available at:
+
+```text
+http://127.0.0.1:8000/api/health
+```
+
+A successful health response should resemble:
+
+```json
+{
+  "status": "ok"
+}
+```
+
+### Port 8000 Already in Use
+
+If FastAPI reports:
+
+```text
+[Errno 48] Address already in use
+```
+
+check which process currently owns port `8000`:
+
+```bash
+lsof -nP -iTCP:8000 -sTCP:LISTEN
+```
+
+A Uvicorn process started with `--reload` may use both a parent reload process and a child server process.
+
+To stop the existing development server:
+
+```bash
+pkill -f "uvicorn app.main:app"
+```
+
+Then confirm that the port is free:
+
+```bash
+lsof -nP -iTCP:8000 -sTCP:LISTEN
+```
+
+If no process is returned, restart FastAPI:
+
+```bash
+python -m uvicorn app.main:app --reload
+```
+
+---
+
+## 25.4 Local CORS Configuration
+
+During local development, the React application normally runs on port `5173`.
+
+FastAPI must allow requests from the local Vite development server.
+
+In `app/main.py`, import:
+
+```python
+from fastapi.middleware.cors import CORSMiddleware
+```
+
+After creating the FastAPI application, configure CORS:
+
+```python
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=[
+        "http://127.0.0.1:5173",
+        "http://localhost:5173",
+    ],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+```
+
+This allows the local React dashboard to communicate with the FastAPI service while keeping the database itself inaccessible from the browser.
+
+---
+
+## 25.5 Start the React Dashboard
+
+The React frontend is located in:
+
+```text
+frontend/
+```
+
+Open a second terminal and navigate to the frontend:
+
+```bash
+cd frontend
+```
+
+Install the Node dependencies:
+
+```bash
+npm install
+```
+
+Create the local frontend environment file:
+
+```bash
+cp .env.example .env
+```
+
+The development configuration should contain:
+
+```env
+VITE_API_BASE_URL=http://127.0.0.1:8000
+```
+
+Start the Vite development server:
+
+```bash
+npm run dev
+```
+
+Open the dashboard at:
+
+```text
+http://127.0.0.1:5173
+```
+
+During local development, both services must remain running:
+
+```text
+FastAPI: http://127.0.0.1:8000
+React:   http://127.0.0.1:5173
+```
+
+The complete runtime path is therefore:
+
+```text
+React Dashboard
+      ↓ HTTP/JSON
+FastAPI Application Service
+      ↓
+MySQL Database
+```
+
+---
+
+## 25.6 Current Dashboard Functionality
+
+The React dashboard currently supports:
+
+- Daily operational metric cards
+- Dashboard metric drill-down
+- Workflow-status filtering
+- Document-title filtering
+- Owner filtering
+- Workflow start-date filtering
+- Separate filtered workflow-count requests
+- Keyset paging
+- Loading states
+- Error states
+- Empty-result states
+- Clickable workflow rows
+- Workflow-detail drawer
+
+Dashboard metrics are retrieved from:
+
+```text
+GET /api/dashboard/daily
+```
+
+Workflow pages are retrieved from:
+
+```text
+GET /api/workflows
+```
+
+Filtered totals are retrieved separately from:
+
+```text
+GET /api/workflows/count
+```
+
+The dashboard and workflow grid use the same filtering contract.
+
+When a dashboard metric is selected, the metric's returned drill-down filters are passed to the workflow grid.
+
+For example, an active-workflow metric may use:
+
+```text
+status=ACTIVE
+```
+
+while an overdue-workflow metric may use:
+
+```text
+status=ACTIVE
+dateField=ExpirationDateTime
+dateMode=BEFORE_NOW
+```
+
+This allows the dashboard aggregate and workflow detail grid to remain consistent.
+
+---
+
+## 25.7 Workflow Grid Paging
+
+The workflow grid uses keyset paging rather than loading the entire workflow table.
+
+Example request:
+
+```text
+GET /api/workflows?limit=20&sort=startDesc
+```
+
+Example response structure:
+
+```json
+{
+  "items": [
+    {
+      "WorkflowID": 1,
+      "DocumentTitle": "Master Services Agreement",
+      "WorkflowStatusCode": "COMPLETED"
+    }
+  ],
+  "limit": 20,
+  "sort": "startDesc",
+  "hasMore": true,
+  "nextCursor": "..."
+}
+```
+
+The React application reads:
+
+```javascript
+page.items
+page.hasMore
+page.nextCursor
+```
+
+The first page is requested without a cursor.
+
+If additional rows are available, the backend returns:
+
+```text
+nextCursor
+```
+
+The frontend sends that cursor back to the same endpoint when the user selects **Load more**.
+
+Example:
+
+```text
+GET /api/workflows?limit=20&sort=startDesc&cursor=<nextCursor>
+```
+
+This keeps the number of rows loaded into the browser small even when the underlying table contains many workflows.
+
+---
+
+## 25.8 Workflow Filtering
+
+The workflow grid currently supports filters including:
+
+```text
+status
+purpose
+ownerId
+initiatorId
+title
+startFrom
+startTo
+dateField
+dateMode
+```
+
+Example:
+
+```text
+GET /api/workflows?status=ACTIVE&limit=20
+```
+
+Example title filter:
+
+```text
+GET /api/workflows?title=Agreement&limit=20
+```
+
+Example combined filter:
+
+```text
+GET /api/workflows?status=ACTIVE&ownerId=1&limit=20
+```
+
+The matching total can be retrieved separately:
+
+```text
+GET /api/workflows/count?status=ACTIVE
+```
+
+The count request is performed when filter context changes rather than once per workflow page.
+
+---
+
+## 25.9 Workflow Detail Drawer
+
+Each row in the React workflow grid is clickable.
+
+Selecting a workflow calls:
+
+```text
+GET /api/workflows/{workflow_id}/detail
+```
+
+Example:
+
+```text
+GET /api/workflows/1/detail
+```
+
+Example response structure:
+
+```json
+{
+  "workflowId": 1,
+  "rows": [
+    {
+      "WorkflowID": 1,
+      "DocumentID": 2,
+      "Title": "Master Services Agreement",
+      "DocumentVersionID": 2,
+      "VersionNumber": 1,
+      "WorkflowStatus": "COMPLETED",
+      "StartDateTime": "2026-01-11T09:00:00",
+      "CompletionDateTime": "2026-01-13T16:00:00",
+      "ExpirationDateTime": "2026-02-11T09:00:00",
+      "WorkflowStepID": 1,
+      "SequenceNumber": 1,
+      "StepType": "REVIEW",
+      "StepStatus": "COMPLETED",
+      "WorkflowParticipantID": 1,
+      "ParticipantName": "Marcus Reed",
+      "RoleName": "Reviewer",
+      "AssignedAction": "REVIEW",
+      "AssignmentStatus": "COMPLETED"
+    }
+  ]
+}
+```
+
+The React application therefore reads workflow-detail records from:
+
+```javascript
+data.rows
+```
+
+The workflow-detail drawer currently displays:
+
+- Workflow ID
+- Document title
+- Workflow status
+- Document version
+- Workflow start date
+- Workflow expiration date
+- Workflow steps
+- Step sequence
+- Step type
+- Step status
+- Participant name
+- Participant role
+- Assigned action
+- Assignment status
+
+The endpoint may also return approval and signature information for applicable workflow steps.
+
+Examples include:
+
+```text
+ApprovalDecision
+DecisionDateTime
+ApprovalComments
+RejectionReason
+SignatureStatus
+SigningDateTime
+SignatureMethod
+SignatureMethodName
+SignatureReference
+```
+
+These fields will be incorporated into later UI enhancements.
+
+---
+
+## 25.10 Metadata Endpoints
+
+The application service also exposes metadata used by the GUI.
+
+### Indicator Values
+
+Example:
+
+```text
+GET /api/indicators/WORKFLOW_STATUS
+```
+
+The endpoint returns database-defined code/label values rather than requiring the React application to hardcode those choices.
+
+Example response:
+
+```json
+{
+  "indicatorName": "WORKFLOW_STATUS",
+  "values": [
+    {
+      "code": "ACTIVE",
+      "label": "Active"
+    }
+  ]
+}
+```
+
+### Screen Definitions
+
+Example:
+
+```text
+GET /api/screens/RECORD_SIGNATURE
+```
+
+Screen metadata may include:
+
+```text
+fieldCode
+label
+inputType
+indicatorName
+required
+readOnly
+minLength
+maxLength
+helpText
+displayOrder
+```
+
+These endpoints support the project's metadata-driven GUI design.
+
+---
+
+## 25.11 Useful API Checks
+
+The FastAPI Swagger page can be used to test endpoints independently of React:
+
+```text
+http://127.0.0.1:8000/docs
+```
+
+Useful checks include:
+
+```text
+GET /api/health
+GET /api/dashboard/daily
+GET /api/workflows?limit=20&sort=startDesc
+GET /api/workflows/count
+GET /api/workflows?status=ACTIVE&limit=20
+GET /api/indicators/WORKFLOW_STATUS
+GET /api/screens/RECORD_SIGNATURE
+GET /api/workflows/{workflow_id}/detail
+```
+
+The workflow endpoint should return rows under:
+
+```javascript
+items
+```
+
+The workflow-detail endpoint should return rows under:
+
+```javascript
+rows
+```
+
+These are separate API response contracts.
+
+---
+
+## 25.12 Current Application Flow
+
+The currently implemented application flow is:
+
+```text
+MySQL Database
+      ↓
+FastAPI Application Service
+      ↓
+Dashboard Metrics
+      ↓
+Paged Workflow Grid
+      ↓
+Workflow Selection
+      ↓
+Workflow Detail Drawer
+```
+
+The current dashboard is intended to demonstrate database-backed operational retrieval rather than to act as a production e-signature application.
+
+Planned UI additions include:
+
+- Approval-specific detail display
+- Signature-specific detail display
+- Allowed workflow actions
+- Metadata-driven workflow-action forms
+- Review completion actions
+- Approval actions
+- Signature actions
+- Workflow cancellation
+- Dashboard and grid refresh after successful mutations
+
+
+---
+
+# 26. Clean Reproduction Procedure
 
 A new evaluator should be able to reproduce the database with the following process:
 
