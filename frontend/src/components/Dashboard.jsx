@@ -7,7 +7,7 @@ import WorkflowDetail from "./WorkflowDetail";
 
 const PAGE_SIZE = 20;
 
-export default function Dashboard() {
+export default function Dashboard({ currentUserId, onActAs }) {
   const [metrics, setMetrics] = useState([]);
   const [metricsLoading, setMetricsLoading] = useState(true);
   const [metricsError, setMetricsError] = useState("");
@@ -22,15 +22,18 @@ export default function Dashboard() {
   const [gridError, setGridError] = useState("");
   const [selectedWorkflowId, setSelectedWorkflowId] = useState(null);
   const [workflowDetail, setWorkflowDetail] = useState([]);
+  const [workflowOwner, setWorkflowOwner] = useState(null);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState("");
 
-  useEffect(() => {
-    getDashboardMetrics()
-      .then((data) => setMetrics(data.metrics || []))
+  const loadMetrics = useCallback(() => {
+    return getDashboardMetrics()
+      .then((data) => { setMetrics(data.metrics || []); setMetricsError(""); })
       .catch((e) => setMetricsError(e.message))
       .finally(() => setMetricsLoading(false));
   }, []);
+
+  useEffect(() => { loadMetrics(); }, [loadMetrics]);
 
   const loadFirstPage = useCallback(async (filters) => {
     try {
@@ -62,21 +65,31 @@ export default function Dashboard() {
     finally { setGridLoading(false); }
   }
 
-  async function openWorkflowDetail(workflowId) {
+  async function openWorkflowDetail(workflowId, { quiet = false } = {}) {
     try {
       setSelectedWorkflowId(workflowId);
-      setDetailLoading(true);
+      if (!quiet) setDetailLoading(true);
       setDetailError("");
 
       const data = await getWorkflowDetail(workflowId);
 
       setWorkflowDetail(data.rows || []);
+      setWorkflowOwner(data.owner || null);
     } catch (error) {
       setDetailError(error.message);
       setWorkflowDetail([]);
+      setWorkflowOwner(null);
     } finally {
       setDetailLoading(false);
     }
+  }
+
+  // After a workflow action: the metrics, the grid and the open detail
+  // are all re-read from the database rather than patched locally.
+  function refreshAfterAction() {
+    loadMetrics();
+    loadFirstPage(appliedFilters);
+    if (selectedWorkflowId) openWorkflowDetail(selectedWorkflowId, { quiet: true });
   }
 
   function closeWorkflowDetail() {
@@ -119,7 +132,17 @@ export default function Dashboard() {
         <WorkflowFilters filters={draftFilters} onChange={setDraftFilters} onApply={applyManualFilters} onReset={resetFilters} />
       </section>
       <WorkflowGrid rows={rows} total={total} loading={gridLoading} error={gridError} hasMore={hasMore} onLoadMore={loadMore} onSelectWorkflow={openWorkflowDetail} />
-      <WorkflowDetail workflowId={selectedWorkflowId} rows={workflowDetail} loading={detailLoading} error={detailError} onClose={closeWorkflowDetail} />
+      <WorkflowDetail
+        workflowId={selectedWorkflowId}
+        rows={workflowDetail}
+        owner={workflowOwner}
+        loading={detailLoading}
+        error={detailError}
+        onClose={closeWorkflowDetail}
+        currentUserId={currentUserId}
+        onActAs={onActAs}
+        onChanged={refreshAfterAction}
+      />
     </div>
   );
 }

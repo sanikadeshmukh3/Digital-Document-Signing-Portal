@@ -1,3 +1,5 @@
+import WorkflowActionsPanel from "./WorkflowActionsPanel";
+
 function formatDate(value) {
   if (!value) return "—";
 
@@ -10,9 +12,13 @@ function formatDate(value) {
 export default function WorkflowDetail({
   workflowId,
   rows,
+  owner,
   loading,
   error,
   onClose,
+  currentUserId,
+  onActAs,
+  onChanged,
 }) {
   if (!workflowId) return null;
 
@@ -61,6 +67,22 @@ export default function WorkflowDetail({
               </div>
 
               <div>
+                <span className="detail-label">Owner</span>
+                <strong>
+                  {owner ? `${owner.name} (#${owner.userId})` : "—"}
+                </strong>
+                {owner && onActAs && owner.userId !== currentUserId && (
+                  <button
+                    type="button"
+                    className="link-button"
+                    onClick={() => onActAs(owner.userId)}
+                  >
+                    act as
+                  </button>
+                )}
+              </div>
+
+              <div>
                 <span className="detail-label">Document version</span>
                 <strong>
                   {workflow.VersionNumber
@@ -79,6 +101,12 @@ export default function WorkflowDetail({
                 <strong>{formatDate(workflow.ExpirationDateTime)}</strong>
               </div>
             </section>
+
+            <WorkflowActionsPanel
+              workflowId={workflowId}
+              currentUserId={currentUserId}
+              onChanged={onChanged}
+            />
 
             <section className="detail-section">
               <h3>Workflow Steps</h3>
@@ -102,6 +130,20 @@ export default function WorkflowDetail({
                     <div className="detail-step-meta">
                       <span>
                         Participant: {row.ParticipantName || "—"}
+                        {row.UserID && (
+                          <>
+                            {" "}(#{row.UserID})
+                            {onActAs && row.UserID !== currentUserId && (
+                              <button
+                                type="button"
+                                className="link-button"
+                                onClick={() => onActAs(row.UserID)}
+                              >
+                                act as
+                              </button>
+                            )}
+                          </>
+                        )}
                       </span>
 
                       <span>
@@ -115,6 +157,21 @@ export default function WorkflowDetail({
                       <span>
                         Assignment: {row.AssignmentStatus || "—"}
                       </span>
+
+                      {row.ApprovalDecision && (
+                        <span>
+                          Decision: {row.ApprovalDecision}
+                          {row.RejectionReason ? ` - ${row.RejectionReason}` : ""}
+                        </span>
+                      )}
+
+                      {row.SignatureStatus && (
+                        <span>
+                          Signature: {row.SignatureStatus}
+                          {row.SignatureMethodName ? ` (${row.SignatureMethodName})` : ""}
+                          {row.SigningDateTime ? `, ${formatDate(row.SigningDateTime)}` : ""}
+                        </span>
+                      )}
                     </div>
                   </div>
                 ))}
