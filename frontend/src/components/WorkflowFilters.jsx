@@ -1,29 +1,43 @@
+import IndicatorSelect from "./IndicatorSelect";
+
+// Status and purpose options come from the indicator tables, not from
+// this file: a new WORKFLOW_STATUS or WORKFLOW_PURPOSE_TYPE value shows
+// up here after a browser refresh.
 export default function WorkflowFilters({ filters, onChange, onApply, onReset }) {
   const update = (name, value) => onChange({ ...filters, [name]: value });
   return (
     <form className="filters" onSubmit={(e) => { e.preventDefault(); onApply(); }}>
       <div className="filter-field">
-        <label>Status</label>
-        <select value={filters.status || ""} onChange={(e) => update("status", e.target.value)}>
-          <option value="">All statuses</option>
-          <option value="ACTIVE">Active</option>
-          <option value="COMPLETED">Completed</option>
-          <option value="REJECTED">Rejected</option>
-          <option value="CANCELLED">Cancelled</option>
-          <option value="EXPIRED">Expired</option>
-        </select>
+        <label htmlFor="filter-status">Status</label>
+        <IndicatorSelect
+          id="filter-status"
+          indicatorName="WORKFLOW_STATUS"
+          value={filters.status || ""}
+          onChange={(v) => update("status", v)}
+          placeholder="All statuses"
+        />
+      </div>
+      <div className="filter-field">
+        <label htmlFor="filter-purpose">Purpose</label>
+        <IndicatorSelect
+          id="filter-purpose"
+          indicatorName="WORKFLOW_PURPOSE_TYPE"
+          value={filters.purpose || ""}
+          onChange={(v) => update("purpose", v)}
+          placeholder="All purposes"
+        />
       </div>
       <div className="filter-field filter-field--wide">
-        <label>Document title</label>
-        <input value={filters.title || ""} onChange={(e) => update("title", e.target.value)} placeholder="Search title..." />
+        <label htmlFor="filter-title">Document title</label>
+        <input id="filter-title" value={filters.title || ""} onChange={(e) => update("title", e.target.value)} placeholder="Search title..." />
       </div>
       <div className="filter-field">
-        <label>Owner ID</label>
-        <input type="number" min="1" value={filters.ownerId || ""} onChange={(e) => update("ownerId", e.target.value)} placeholder="e.g. 1" />
+        <label htmlFor="filter-owner">Owner ID</label>
+        <input id="filter-owner" type="number" min="1" value={filters.ownerId || ""} onChange={(e) => update("ownerId", e.target.value)} placeholder="e.g. 1" />
       </div>
       <div className="filter-field">
-        <label>Started from</label>
-        <input type="date" value={filters.startFrom || ""} onChange={(e) => update("startFrom", e.target.value)} />
+        <label htmlFor="filter-start">Started from</label>
+        <input id="filter-start" type="date" value={filters.startFrom || ""} onChange={(e) => update("startFrom", e.target.value)} />
       </div>
       <div className="filter-actions">
         <button className="button button--primary" type="submit">Apply</button>
