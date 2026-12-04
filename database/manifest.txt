@@ -79,6 +79,10 @@ database/03_security/060_screen_field_metadata_grants.sql
 database/02_programability/150_workflow_dashboard_view.sql
 database/03_security/070_workflow_dashboard_grants.sql
 
+# Metadata-driven GUI actions: allowed transitions return UI metadata
+database/02_programability/160_allowed_transitions_ui_metadata.sql
+database/03_security/080_allowed_transitions_ui_metadata_grants.sql
+
 # --- 5. Validation ---
 database/05_validation/010_object_validation.sql
 database/05_validation/020_data_validation.sql
