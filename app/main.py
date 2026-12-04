@@ -125,7 +125,9 @@ class ApprovalRequest(BaseModel):
 class SignatureRequest(BaseModel):
     currentUserId: int = Field(ge=1)
     documentVersionId: int = Field(ge=1)
-    signatureStatusCode: str = Field(min_length=1, max_length=50)
+    # Executing a signature always records SIGNED; the GUI does not
+    # need to know the code.
+    signatureStatusCode: str = Field(default="SIGNED", min_length=1, max_length=50)
     signatureMethod: str = Field(min_length=1, max_length=100)
     signatureReference: str = Field(min_length=1, max_length=255)
 
@@ -133,6 +135,11 @@ class SignatureRequest(BaseModel):
 class CancelWorkflowRequest(BaseModel):
     currentUserId: int = Field(ge=1)
     cancellationReason: str = Field(min_length=1, max_length=500)
+
+
+class WorkflowActionRequest(BaseModel):
+    currentUserId: int = Field(ge=1)
+    reason: Optional[str] = Field(default=None, max_length=500)
 
 
 class CreateDocumentVersionRequest(BaseModel):
@@ -234,35 +241,231 @@ def validate_screen(screen_code: str, values: dict[str, Any] = Body(...)):
 
 
 # 4. Actions this user may take on this workflow right now
-@app.get("/api/workflows/{workflow_id}/actions")
-def get_workflow_actions(workflow_id: int, userId: int = Query(..., ge=1)):
+#
+# Which transition codes this service can execute. The DATABASE decides
+# whether an action is allowed and how it is presented (label, reason,
+# confirmation, order); the service only knows which protected
+# procedure carries out each one. Transitions without a handler are
+# still returned (executable = false) so the GUI can show them.
+WORKFLOW_ACTION_HANDLERS = {"CANCEL_WORKFLOW", "REJECT_WORKFLOW"}
+
+
+def _allowed_actions(workflow_id: int, user_id: int) -> list[dict]:
     rows = run(
         db.call_procedure,
         "sp_get_allowed_workflow_transitions",
-        [workflow_id, userId],
+        [workflow_id, user_id],
     )
 
+    # The procedure returns one row per authorizing role; the GUI needs
+    # one button per transition.
+    actions: dict[str, dict] = {}
+    for r in rows:
+        code = r["TransitionCode"]
+        if code in actions:
+            actions[code]["authorizedRoles"].append(r["AuthorizedRole"])
+            continue
+        actions[code] = {
+            "transitionCode": code,
+            "label": r.get("ActionDisplayName") or code,
+            "currentStatusCode": r["CurrentStatusCode"],
+            "targetStatusCode": r["TargetStatusCode"],
+            "targetStatusLabel": r["TargetStatusDisplayName"],
+            "authorizedRole": r["AuthorizedRole"],
+            "authorizedRoles": [r["AuthorizedRole"]],
+            "requiresReason": bool(r["RequiresReasonFlag"]),
+            "reasonLabel": r.get("ReasonLabel"),
+            "confirmationRequired": bool(r.get("ConfirmationRequiredFlag", False)),
+            "displayOrder": r.get("DisplayOrder", 0),
+            "description": r["Description"],
+            "executable": code in WORKFLOW_ACTION_HANDLERS,
+        }
+    return sorted(
+        actions.values(),
+        key=lambda a: (a["displayOrder"] or 0, a["transitionCode"]),
+    )
+
+
+@app.get("/api/workflows/{workflow_id}/actions")
+def get_workflow_actions(workflow_id: int, userId: int = Query(..., ge=1)):
     return {
         "workflowId": workflow_id,
         "userId": userId,
-        "actions": [
+        "actions": _allowed_actions(workflow_id, userId),
+    }
+
+
+# 4b. Execute one of those actions
+@app.post("/api/workflows/{workflow_id}/actions/{transition_code}")
+def execute_workflow_action(
+    workflow_id: int,
+    transition_code: str,
+    body: WorkflowActionRequest,
+):
+    # Re-check against the same metadata the GUI rendered from, so a
+    # client cannot run an action that was never offered to this user.
+    actions = {
+        a["transitionCode"]: a
+        for a in _allowed_actions(workflow_id, body.currentUserId)
+    }
+    action = actions.get(transition_code)
+    if action is None:
+        raise HTTPException(
+            status_code=403,
+            detail=f"{transition_code} is not available to this user for this workflow.",
+        )
+    if not action["executable"]:
+        raise HTTPException(
+            status_code=400,
+            detail=f"{action['label']} is not available through the application service.",
+        )
+
+    reason = (body.reason or "").strip() or None
+    if action["requiresReason"] and reason is None:
+        label = action["reasonLabel"] or "Reason"
+        raise HTTPException(
+            status_code=400,
+            detail={"fieldErrors": {"reason": f"{label} is required."}},
+        )
+
+    if transition_code == "CANCEL_WORKFLOW":
+        run(
+            db.call_procedure,
+            "sp_cancel_workflow",
+            [workflow_id, body.currentUserId, reason],
+        )
+    elif transition_code == "REJECT_WORKFLOW":
+        # Rejecting the workflow = recording a REJECTED decision on this
+        # user's active approval assignment; the approval procedure
+        # performs the governed transition.
+        assignment = _active_assignment(workflow_id, body.currentUserId, "APPROVAL")
+        if assignment is None:
+            raise HTTPException(
+                status_code=409,
+                detail="No active approval assignment found for this user.",
+            )
+        run(
+            db.call_procedure,
+            "sp_record_approval_decision",
+            [
+                assignment["WorkflowParticipantID"],
+                body.currentUserId,
+                "REJECTED",
+                None,
+                reason,
+            ],
+        )
+
+    return {
+        "executed": True,
+        "workflowId": workflow_id,
+        "transitionCode": transition_code,
+        "targetStatusCode": action["targetStatusCode"],
+    }
+
+
+# 4c. This user's open assignments on one workflow
+#
+# Which metadata screen collects the input for each assigned action.
+# Actions not listed here (REVIEW, ACKNOWLEDGEMENT) need no input and
+# are completed with a single confirmation.
+ASSIGNMENT_SCREENS = {
+    "APPROVAL": "RECORD_APPROVAL",
+    "SIGNATURE": "RECORD_SIGNATURE",
+}
+
+_ASSIGNMENTS_SQL = """
+    SELECT
+        oa.WorkflowParticipantID,
+        oa.WorkflowID,
+        oa.WorkflowStepID,
+        oa.SequenceNumber,
+        oa.AssignedAction,
+        oa.AssignedActionName,
+        oa.AssignmentStatus,
+        oa.WorkflowStatus,
+        oa.RequiredFlag,
+        oa.DueDateTime,
+        w.DocumentVersionID
+    FROM vw_OutstandingActions oa
+    JOIN Workflow w
+        ON w.WorkflowID = oa.WorkflowID
+    WHERE oa.WorkflowID = %s
+      AND oa.UserID = %s
+    ORDER BY oa.SequenceNumber, oa.WorkflowParticipantID
+"""
+
+
+def _active_assignment(workflow_id: int, user_id: int, action_code: str):
+    rows = run(db.query, _ASSIGNMENTS_SQL, [workflow_id, user_id])
+    for r in rows:
+        if r["AssignedAction"] == action_code and r["AssignmentStatus"] == "ACTIVE":
+            return r
+    return None
+
+
+@app.get("/api/workflows/{workflow_id}/assignments")
+def get_workflow_assignments(workflow_id: int, userId: int = Query(..., ge=1)):
+    rows = run(db.query, _ASSIGNMENTS_SQL, [workflow_id, userId])
+    return {
+        "workflowId": workflow_id,
+        "userId": userId,
+        "assignments": [
             {
-                "transitionCode": r["TransitionCode"],
-                # Newer metadata-aware procedure versions expose these fields.
-                # .get() preserves compatibility if an older result shape is used.
-                "label": r.get("ActionDisplayName") or r["TransitionCode"],
-                "currentStatusCode": r["CurrentStatusCode"],
-                "targetStatusCode": r["TargetStatusCode"],
-                "targetStatusLabel": r["TargetStatusDisplayName"],
-                "authorizedRole": r["AuthorizedRole"],
-                "requiresReason": bool(r["RequiresReasonFlag"]),
-                "reasonLabel": r.get("ReasonLabel"),
-                "confirmationRequired": bool(r.get("ConfirmationRequiredFlag", False)),
-                "displayOrder": r.get("DisplayOrder", 0),
-                "description": r["Description"],
+                "workflowParticipantId": r["WorkflowParticipantID"],
+                "workflowStepId": r["WorkflowStepID"],
+                "sequenceNumber": r["SequenceNumber"],
+                "assignedAction": r["AssignedAction"],
+                "assignedActionLabel": r["AssignedActionName"],
+                "assignmentStatus": r["AssignmentStatus"],
+                "required": bool(r["RequiredFlag"]),
+                "dueDateTime": r["DueDateTime"],
+                "documentVersionId": r["DocumentVersionID"],
+                # Only an ACTIVE assignment on an ACTIVE workflow can be
+                # worked; PENDING ones wait for their step.
+                "actionable": (
+                    r["AssignmentStatus"] == "ACTIVE"
+                    and r["WorkflowStatus"] == "ACTIVE"
+                ),
+                "screenCode": ASSIGNMENT_SCREENS.get(r["AssignedAction"]),
             }
             for r in rows
         ],
+    }
+
+
+# 4d. The simulated signed-in user (authentication is out of scope)
+@app.get("/api/users/{user_id}")
+def get_user(user_id: int):
+    rows = run(
+        db.query,
+        """
+        SELECT
+            u.UserID,
+            CONCAT(u.FirstName, ' ', u.LastName) AS FullName,
+            acct.Code AS AccountStatus,
+            GROUP_CONCAT(r.RoleName ORDER BY r.RoleName SEPARATOR '|') AS Roles
+        FROM `User` u
+        JOIN ReferenceData acct
+            ON acct.ReferenceDataID = u.AccountStatusID
+        LEFT JOIN UserRole ur
+            ON ur.UserID = u.UserID
+        LEFT JOIN Role r
+            ON r.RoleID = ur.RoleID
+           AND r.ActiveStatus = TRUE
+        WHERE u.UserID = %s
+        GROUP BY u.UserID, u.FirstName, u.LastName, acct.Code
+        """,
+        [user_id],
+    )
+    if not rows:
+        raise HTTPException(status_code=404, detail="User not found.")
+    r = rows[0]
+    return {
+        "userId": r["UserID"],
+        "name": r["FullName"],
+        "accountStatus": r["AccountStatus"],
+        "roles": r["Roles"].split("|") if r["Roles"] else [],
     }
 
 
@@ -380,7 +583,19 @@ def workflow_detail(workflow_id: int):
     )
     if not rows:
         raise HTTPException(status_code=404, detail="Workflow not found.")
-    return {"workflowId": workflow_id, "rows": rows}
+
+    # The document owner is not a step participant, so vw_WorkflowDetail
+    # does not carry them; vw_WorkflowGrid does.
+    owner_rows = run(
+        db.query,
+        "SELECT OwnerUserID, OwnerName FROM vw_WorkflowGrid WHERE WorkflowID = %s",
+        [workflow_id],
+    )
+    owner = (
+        {"userId": owner_rows[0]["OwnerUserID"], "name": owner_rows[0]["OwnerName"]}
+        if owner_rows else None
+    )
+    return {"workflowId": workflow_id, "owner": owner, "rows": rows}
 
 
 # ============================================================
@@ -426,6 +641,18 @@ def record_approval(
     workflow_participant_id: int,
     body: ApprovalRequest,
 ):
+    # Same metadata the RECORD_APPROVAL form was rendered from.
+    _, errors = validate_screen_values(
+        "RECORD_APPROVAL",
+        {
+            "decision": body.decisionCode,
+            "comments": body.comments,
+            "rejectionReason": body.rejectionReason,
+        },
+    )
+    if errors:
+        raise HTTPException(status_code=400, detail={"fieldErrors": errors})
+
     run(
         db.call_procedure,
         "sp_record_approval_decision",
