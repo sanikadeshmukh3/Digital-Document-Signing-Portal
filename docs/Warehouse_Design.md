@@ -113,3 +113,27 @@ Each run writes new files and never modifies earlier ones. Queries filtered by d
 | Overdue workflows | Sum of `IsOverdue` |
 | Event volume | Sum of `EventCount` by month, organization, or event type |
 
+## 10. Source-to-Target Mapping
+
+| Target | Source | Rule |
+|---|---|---|
+| `dim_user.UserID` | `User.UserID` | Copy |
+| `dim_user.FullName` | `User.FirstName`, `User.LastName` | `FirstName + ' ' + LastName` |
+| `dim_user.Organization` | `User.OrganizationalAffiliation` | `NULL` becomes `'Unassigned'` |
+| `dim_document.DocumentID`, `Title` | `Document.DocumentID`, `Document.Title` | Copy |
+| `dim_document.Classification` | `Document.ClassificationID` | Look up `ReferenceData.DisplayName` |
+| `dim_workflow_purpose`, `dim_workflow_status` | `ReferenceData` where `DomainName` is `WORKFLOW_PURPOSE_TYPE` / `WORKFLOW_STATUS` | Copy `Code` and `DisplayName` |
+| `dim_event_type.EventType` | `AuditLog.EventType` | Distinct values (e.g. `WORKFLOW_INITIATED`, `APPROVAL_RECORDED`, `SIGNATURE_RECORDED`, `WORKFLOW_COMPLETED`) |
+| `fact_workflow_event.SourceAuditLogID` | `AuditLog.AuditLogID` | Copy; drives the watermark |
+| `fact_workflow_event.DateKey` | `AuditLog.EventDateTime` | Format as `YYYYMMDD` integer |
+| `fact_workflow_event.UserKey` | `AuditLog.ActorUserID` | Look up in `dim_user`; `NULL` becomes `-1` |
+| `fact_workflow_event.EventTypeKey` | `AuditLog.EventType` | Look up in `dim_event_type` |
+| `fact_workflow_event.WorkflowID` | `AuditLog.AffectedRecordType` + `AffectedRecordID` | `Workflow`: the ID itself. `WorkflowParticipant`: participant -> `WorkflowStep.WorkflowID`. `ApprovalDecision` / `Signature`: decision or signature -> participant -> step -> workflow. Unresolvable rows go to `ETLReject` |
+| `fact_workflow_event.DocumentKey`, `PurposeKey` | Resolved `Workflow.DocumentID`, `Workflow.WorkflowPurposeTypeID` | Look up in `dim_document` / `dim_workflow_purpose` |
+| `fact_workflow.StartDateKey` / `CompletionDateKey` | `Workflow.StartDateTime` / `Workflow.CompletionDateTime` | Format as `YYYYMMDD`; `NULL` becomes `-1` |
+| `fact_workflow.OwnerUserKey` | `Document.OwnerUserID` (via `Workflow.DocumentID`) | Look up in `dim_user`; missing becomes `-1` |
+| `fact_workflow.StatusKey` | `Workflow.WorkflowStatusID` | Look up in `dim_workflow_status` |
+| `fact_workflow.Is*` flags | `Workflow.WorkflowStatusID` | 1 when the status code matches (`COMPLETED`, `REJECTED`, `CANCELLED`, `EXPIRED`), else 0 |
+| `fact_workflow.HoursToComplete` | `Workflow.CompletionDateTime - StartDateTime` | Elapsed hours; `NULL` if not completed |
+| `fact_workflow.IsOverdue` | `Workflow.ExpirationDateTime`, status | 1 when status is `ACTIVE` and expiration is before the load time |
+| `fact_workflow.ParticipantCount` | `WorkflowParticipant` via `WorkflowStep` | Count of participants on the workflow |
