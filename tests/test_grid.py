@@ -56,7 +56,7 @@ def test_filter_values_are_bound_not_pasted():
     attack = "ACTIVE' OR '1'='1"
     q = grid.build_page_query({"status": attack})
     assert attack not in q.sql
-    assert "WorkflowStatusCode = %s" in q.sql
+    assert "WORKFLOW_STATUS' AND Code = %s)" in q.sql
     assert attack in q.params
 
 
@@ -159,5 +159,36 @@ def test_count_uses_same_filters_without_paging():
     sql, params = grid.build_count_query(
         {"status": "ACTIVE", "limit": "10", "cursor": "x", "sort": "startAsc"})
     assert sql == ("SELECT COUNT(*) AS Total FROM vw_WorkflowGrid"
-                   " WHERE WorkflowStatusCode = %s")
+                   " WHERE WorkflowStatusID = (SELECT ReferenceDataID FROM ReferenceData"
+                   " WHERE DomainName = 'WORKFLOW_STATUS' AND Code = %s)")
     assert params == ["ACTIVE"]
+
+
+# ------------------------------------------------------------
+# Coded filters use the indexed ID column (Phase 7)
+# ------------------------------------------------------------
+
+def test_status_filter_uses_indexed_id_column_not_joined_code():
+    clauses, params = grid.build_where({"status": "ACTIVE"})
+    assert clauses == [
+        "WorkflowStatusID = (SELECT ReferenceDataID FROM ReferenceData"
+        " WHERE DomainName = 'WORKFLOW_STATUS' AND Code = %s)"
+    ]
+    assert params == ["ACTIVE"]
+    assert "WorkflowStatusCode" not in clauses[0]
+
+
+def test_purpose_filter_uses_indexed_id_column():
+    clauses, params = grid.build_where({"purpose": "REVIEW"})
+    assert clauses == [
+        "WorkflowPurposeTypeID = (SELECT ReferenceDataID FROM ReferenceData"
+        " WHERE DomainName = 'WORKFLOW_PURPOSE_TYPE' AND Code = %s)"
+    ]
+    assert params == ["REVIEW"]
+
+
+def test_coded_filter_domain_is_never_client_input():
+    attack = "X' OR DomainName = 'ACCOUNT_STATUS"
+    clauses, params = grid.build_where({"status": attack})
+    assert attack not in clauses[0]
+    assert params == [attack]

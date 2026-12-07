@@ -31,7 +31,7 @@ def test_combined_filters_use_fixed_columns_and_bound_values():
         }
     )
     text = " ".join(clauses)
-    assert "WorkflowStatusCode = %s" in text
+    assert "WORKFLOW_STATUS' AND Code = %s)" in text
     assert "OwnerUserID = %s" in text
     assert "StartDateTime >= %s" in text
     assert params[0] == "ACTIVE"

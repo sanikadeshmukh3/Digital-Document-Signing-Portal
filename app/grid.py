@@ -40,11 +40,23 @@ GRID_COLUMNS = (
     "CancellationDateTime",
 )
 
-# Public filter name -> (view column, operator, value type).
+# Coded filters: the client sends a code (e.g. 'ACTIVE'); the service
+# filters on the indexed ID column, resolving the code with an
+# uncorrelated subquery that MySQL evaluates once.
+#
+# Why not "WorkflowStatusCode = %s"? That column comes from the joined
+# ReferenceData row, so MySQL cannot use the Workflow index on
+# (WorkflowStatusID, StartDateTime, WorkflowID): it reads every
+# workflow and sorts them. Measured in
+# docs/demo_evidence/performance/ (Phase 7).
+CODED = "CODE"
+
+# Public filter name -> (view column, operator, value type or, for
+# CODED filters, the ReferenceData domain).
 # Nothing outside this dict can reach the WHERE clause.
 FILTERS = {
-    "status": ("WorkflowStatusCode", "=", str),
-    "purpose": ("WorkflowPurposeCode", "=", str),
+    "status": ("WorkflowStatusID", CODED, "WORKFLOW_STATUS"),
+    "purpose": ("WorkflowPurposeTypeID", CODED, "WORKFLOW_PURPOSE_TYPE"),
     "ownerId": ("OwnerUserID", "=", int),
     "initiatorId": ("InitiatorUserID", "=", int),
     "title": ("DocumentTitle", "LIKE", str),
@@ -190,6 +202,16 @@ def build_where(query_params):
     for name, (column, operator, kind) in FILTERS.items():
         raw = query_params.get(name)
         if raw in (None, ""):
+            continue
+        if operator == CODED:
+            # `kind` is the domain constant from FILTERS, never client
+            # input; the code itself is bound. An unknown code makes the
+            # subquery NULL, so no rows match (same as before).
+            clauses.append(
+                f"{column} = (SELECT ReferenceDataID FROM ReferenceData"
+                f" WHERE DomainName = '{kind}' AND Code = %s)"
+            )
+            params.append(str(raw))
             continue
         value = _convert(name, raw, kind)
         if operator == "LIKE":
