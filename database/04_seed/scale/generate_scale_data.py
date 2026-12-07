@@ -5,8 +5,26 @@
 #
 # Loads bulk workflow data on top of the curated demo seed so the
 # database can be exercised at a realistic size. By default it adds
-# roughly 2,000 rows; pass --bundles to load more. The curated
-# scenario data from 020_sample_data.sql is left untouched.
+# roughly 190 workflows; pass --bundles to load more (e.g. 10000).
+# The curated scenario data from 020_sample_data.sql is left untouched.
+#
+# Realism (needed for warehouse / reporting work):
+#   - Workflows are spread over ~2 years before the anchor date,
+#     with volume growing over time.
+#   - Five organisations with different volumes, speeds and
+#     rejection rates, so group-by-organisation reports differ.
+#   - All four workflow purposes (full, review-only, approval-only,
+#     signature-only) and five outcomes (COMPLETED, ACTIVE, REJECTED,
+#     CANCELLED, EXPIRED). ACTIVE workflows are recent, as in a real
+#     system; older ones have reached a terminal state.
+#   - Randomised step durations (log-normal), some finishing after
+#     their due date.
+#   - One audit event per real business event (initiation, each
+#     completed step, decision, signature, terminal transition), each
+#     with its true EventDateTime. Audit rows are inserted in time
+#     order, so AuditLogID increases with event time.
+#   - A fixed random seed (--seed) and anchor date (--anchor-date)
+#     make the data reproducible: same seed + anchor = same data.
 #
 # How it stays safe:
 #   - All generated rows live in a reserved namespace, and the
@@ -18,7 +36,6 @@
 #     datetime checks hold by construction, emails stay unique in
 #     the @scale.example namespace, and versions are inserted
 #     directly as LOCKED (like the real seed) so no trigger fires.
-#   - Generated data is isolated in a reserved namespace.
 #   - Dry runs and uncommitted generation can be safely repeated.
 #   - Once generated Signature or ApprovalDecision rows have been
 #     committed, regeneration requires rebuilding the target database
@@ -43,16 +60,20 @@
 #   1. Make sure build/.env exists (copied from config.example.env)
 #      with DB_HOST / DB_PORT / DB_ADMIN_USER / DB_ADMIN_PASSWORD.
 #   2. python database/04_seed/scale/generate_scale_data.py \
-#          --database document_portal [--bundles 190] [--dry-run]
+#          --database document_portal [--bundles 10000] [--dry-run]
+#          [--seed 42] [--anchor-date 2026-12-07]
 #
 # The target database must already be built and seeded
 # (reference data + 020_sample_data.sql applied).
 # ============================================================
 
 import argparse
+import math
 import os
+import random
 import sys
-from datetime import datetime, timedelta
+from collections import Counter
+from datetime import date, datetime, time, timedelta
 from pathlib import Path
 
 import mysql.connector
@@ -66,31 +87,114 @@ from dotenv import load_dotenv
 EMAIL_DOMAIN = "scale.example"
 DOC_TITLE_PREFIX = "SCALE-DOC-"
 AUDIT_TXN_PREFIX = "SCALEGEN-"
-ORG_AFFILIATION = "Initech (Scale Data)"
 
-# One-time generated user pool. Each user holds exactly the role
-# its workflow action needs. Spreading assignments across many
-# users keeps the data realistic and avoids lopsided worklists.
-POOL = {
-    "Document Owner": 8,
-    "Reviewer": 12,
-    "Approver": 10,
-    "Signer": 10,
+# A bundle = one workflow and all of its rows.
+DEFAULT_BUNDLES = 190
+DEFAULT_SEED = 42
+
+# ------------------------------------------------------------
+# Time shape
+# ------------------------------------------------------------
+HISTORY_DAYS = 730        # oldest workflow starts ~2 years before anchor
+HISTORY_GAP_DAYS = 45     # terminal workflows start at least this long ago
+ACTIVE_WINDOW_DAYS = 40   # ACTIVE workflows started within this window
+EXPIRATION_DAYS = 30      # every workflow expires 30 days after start
+ACTIVE_SHARE = 0.06       # share of bundles that are still in progress
+
+# ------------------------------------------------------------
+# Organisations (fictional).
+#   share      : fraction of workflows owned by this organisation
+#   speed      : multiplier on step durations (>1 = slower)
+#   reject_mul : multiplier on the rejection probability
+# ------------------------------------------------------------
+ORGANIZATIONS = [
+    # name,               share, speed, reject_mul
+    ("Initech",            0.28,  1.00,  1.0),
+    ("Acme Corporation",   0.24,  1.30,  1.4),
+    ("Globex",             0.20,  0.80,  0.7),
+    ("Northwind Traders",  0.16,  1.50,  1.2),
+    ("Contoso",            0.12,  0.70,  0.6),
+]
+
+# Generated users per organisation. Each user holds exactly the
+# role its workflow action needs.
+POOL_PER_ORG = {
+    "Document Owner": 4,
+    "Reviewer": 6,
+    "Approver": 5,
+    "Signer": 5,
 }
 
-# A bundle = one full REVIEW -> APPROVAL -> SIGNATURE workflow and
-# all of its rows. ~190 bundles lands total generated rows near
-# 2,000 once the one-time user/role pool is included.
-DEFAULT_BUNDLES = 190
+# Workflow purpose -> share, ordered step types.
+PURPOSES = [
+    ("FULL_REVIEW_APPROVAL_SIGNATURE", 0.55, ("REVIEW", "APPROVAL", "SIGNATURE")),
+    ("REVIEW",                         0.15, ("REVIEW",)),
+    ("APPROVAL",                       0.15, ("APPROVAL",)),
+    ("SIGNATURE",                      0.15, ("SIGNATURE",)),
+]
 
-# Distribution of workflow outcomes across bundles (must sum to 1).
-# COMPLETED: all steps done, APPROVED decision + SIGNED signature.
-# ACTIVE:    review done, approval ACTIVE (outstanding), signature PENDING.
-# REJECTED:  review done, approval REJECTED, signature CANCELLED.
-OUTCOME_WEIGHTS = [
-    ("COMPLETED", 0.50),
-    ("ACTIVE", 0.30),
-    ("REJECTED", 0.20),
+ROLE_FOR_STEP = {
+    "REVIEW": "Reviewer",
+    "APPROVAL": "Approver",
+    "SIGNATURE": "Signer",
+}
+
+# Step duration (log-normal):
+#   median hours, sigma, min hours, max hours, due after N days
+STEP_TIMING = {
+    "REVIEW":    (8.0,  0.8, 1.0, 72.0,  2),
+    "APPROVAL":  (18.0, 0.8, 2.0, 120.0, 3),
+    "SIGNATURE": (5.0,  0.9, 0.5, 48.0,  2),
+}
+
+# Outcome mix for workflows that have finished (non-ACTIVE).
+# REJECTED is only possible when the workflow has an APPROVAL step;
+# otherwise its weight goes to COMPLETED.
+HISTORICAL_OUTCOMES = [
+    ("COMPLETED", 0.74),
+    ("REJECTED",  0.12),
+    ("CANCELLED", 0.09),
+    ("EXPIRED",   0.05),
+]
+
+CLASSIFICATIONS = [
+    ("INTERNAL",     0.55),
+    ("CONFIDENTIAL", 0.30),
+    ("RESTRICTED",   0.15),
+]
+
+DOCUMENT_KINDS = [
+    "Vendor Contract", "Employment Agreement", "Non-Disclosure Agreement",
+    "Purchase Order", "Policy Update", "Grant Application",
+    "Change Request", "Data Sharing Agreement", "Statement of Work",
+    "Lease Agreement", "Expense Approval", "Compliance Attestation",
+]
+
+CANCELLATION_REASONS = [
+    "Superseded by a newer document version.",
+    "Business requirement withdrawn.",
+    "Counterparty no longer proceeding.",
+    "Sent to the wrong participants.",
+    "Duplicate request.",
+]
+
+REJECTION_REASONS = [
+    "Pricing terms not approved.",
+    "Missing required legal clause.",
+    "Budget not available this quarter.",
+    "Incorrect counterparty details.",
+    "Requires additional compliance review.",
+]
+
+FIRST_NAMES = [
+    "Ava", "Liam", "Maya", "Noah", "Zara", "Ethan", "Leah", "Omar",
+    "Chloe", "Ravi", "Nina", "Lucas", "Ines", "Kai", "Elena", "Theo",
+    "Amara", "Jonah", "Mei", "Diego", "Freya", "Samir", "Hana", "Owen",
+]
+LAST_NAMES = [
+    "Patel", "Nguyen", "Garcia", "Kim", "Okafor", "Rossi", "Silva",
+    "Cohen", "Haddad", "Novak", "Larsen", "Tanaka", "Moreau", "Singh",
+    "Walsh", "Mendes", "Fischer", "Abara", "Kowalski", "Reyes",
 ]
 
 
@@ -110,14 +214,27 @@ class ScaleDataExistsError(Exception):
         )
 
 
+def _weighted(rng, pairs):
+    """Pick the first element of one (value, weight, ...) tuple."""
+    return rng.choices(pairs, weights=[p[1] for p in pairs], k=1)[0]
+
+
+def _minute(dt):
+    return dt.replace(second=0, microsecond=0)
+
+
 class ScaleGenerator:
-    def __init__(self, conn, database, bundles):
+    def __init__(self, conn, database, bundles, seed, anchor):
         self.conn = conn
         self.database = database
         self.bundles = bundles
+        self.rng = random.Random(seed)
+        self.anchor = anchor  # datetime; no generated event is after it
         self.cur = conn.cursor()
         self._ref_cache = {}
         self._role_cache = {}
+        self.audit_rows = []
+        self.stats = Counter()
 
     # --------------------------------------------------------
     # Reference / role lookups (by natural key, cached)
@@ -195,8 +312,6 @@ class ScaleGenerator:
     # never trip the append-only triggers.
     # --------------------------------------------------------
     def purge_previous(self):
-        # Signatures/decisions/participants/steps/workflows belonging
-        # to generated documents (Title prefix), reached by FK.
         self.cur.execute(
             f"""
             DELETE s FROM Signature s
@@ -268,7 +383,6 @@ class ScaleGenerator:
         self.cur.execute(
             f"DELETE FROM Document WHERE Title LIKE '{DOC_TITLE_PREFIX}%'"
         )
-        # Generated user-role links and users (namespace by email).
         self.cur.execute(
             f"""
             DELETE ur FROM UserRole ur
@@ -281,97 +395,134 @@ class ScaleGenerator:
         )
 
     # --------------------------------------------------------
-    # One-time generated user pool, each holding the right role.
-    # Returns dict: role_name -> list of (user_id, role_id).
+    # One-time generated user pool: per organisation, per role.
+    # Returns dict: org_name -> role_name -> list of (user_id, role_id).
     # --------------------------------------------------------
     def create_user_pool(self):
         active = self.ref_id("ACCOUNT_STATUS", "ACTIVE")
         pool = {}
         n = 0
-        for role_name, count in POOL.items():
-            rid = self.role_id(role_name)
-            pool[role_name] = []
-            for i in range(count):
-                n += 1
-                email = f"scaleuser{n:04d}@{EMAIL_DOMAIN}"
-                self.cur.execute(
-                    """
-                    INSERT INTO `User`
-                        (FirstName, LastName, Email,
-                         OrganizationalAffiliation, AccountStatusID)
-                    VALUES (%s, %s, %s, %s, %s)
-                    """,
-                    (f"Scale{n:04d}", role_name.split()[0], email,
-                     ORG_AFFILIATION, active),
-                )
-                uid = self.cur.lastrowid
-                self.cur.execute(
-                    "INSERT INTO UserRole (UserID, RoleID) VALUES (%s, %s)",
-                    (uid, rid),
-                )
-                pool[role_name].append((uid, rid))
-        return pool
+        for org_name, *_ in ORGANIZATIONS:
+            pool[org_name] = {}
+            for role_name, count in POOL_PER_ORG.items():
+                rid = self.role_id(role_name)
+                pool[org_name][role_name] = []
+                for _ in range(count):
+                    n += 1
+                    email = f"scaleuser{n:04d}@{EMAIL_DOMAIN}"
+                    self.cur.execute(
+                        """
+                        INSERT INTO `User`
+                            (FirstName, LastName, Email,
+                             OrganizationalAffiliation, AccountStatusID)
+                        VALUES (%s, %s, %s, %s, %s)
+                        """,
+                        (self.rng.choice(FIRST_NAMES),
+                         self.rng.choice(LAST_NAMES),
+                         email, org_name, active),
+                    )
+                    uid = self.cur.lastrowid
+                    self.cur.execute(
+                        "INSERT INTO UserRole (UserID, RoleID) VALUES (%s, %s)",
+                        (uid, rid),
+                    )
+                    pool[org_name][role_name].append((uid, rid))
+        return pool, n
 
     # --------------------------------------------------------
-    # Generate one full workflow bundle.
+    # Timing helpers
     # --------------------------------------------------------
-    def create_bundle(self, idx, outcome, pool):
-        # --- resolve the reference ids we need ---
-        cls_codes = ["INTERNAL", "CONFIDENTIAL", "RESTRICTED"]
-        classification = self.ref_id(
-            "DOCUMENT_CLASSIFICATION", cls_codes[idx % len(cls_codes)]
-        )
-        doc_active = self.ref_id("DOCUMENT_STATUS", "ACTIVE")
-        ver_locked = self.ref_id("DOCUMENT_VERSION_STATUS", "LOCKED")
+    def _step_hours(self, step_type, speed):
+        median, sigma, lo, hi, _ = STEP_TIMING[step_type]
+        hours = self.rng.lognormvariate(math.log(median), sigma)
+        return min(max(hours, lo), hi) * speed
 
-        st_type_review = self.ref_id("STEP_TYPE", "REVIEW")
-        st_type_appr = self.ref_id("STEP_TYPE", "APPROVAL")
-        st_type_sign = self.ref_id("STEP_TYPE", "SIGNATURE")
+    def _business_time(self, day):
+        """A start time during working hours on `day`."""
+        return datetime.combine(day, time(self.rng.randint(8, 17),
+                                          self.rng.randint(0, 59)))
 
-        act_review = self.ref_id("ASSIGNED_ACTION", "REVIEW")
-        act_appr = self.ref_id("ASSIGNED_ACTION", "APPROVAL")
-        act_sign = self.ref_id("ASSIGNED_ACTION", "SIGNATURE")
+    def _historical_start(self):
+        # Triangular with mode at the newest end: volume grows over time.
+        span = HISTORY_DAYS - HISTORY_GAP_DAYS
+        offset = self.rng.triangular(0, span, span)
+        day = (self.anchor - timedelta(days=HISTORY_DAYS - offset)).date()
+        return self._business_time(day)
 
-        ss_completed = self.ref_id("STEP_STATUS", "COMPLETED")
-        ss_active = self.ref_id("STEP_STATUS", "ACTIVE")
-        ss_pending = self.ref_id("STEP_STATUS", "PENDING")
-        ss_cancelled = self.ref_id("STEP_STATUS", "CANCELLED")
+    def _active_start(self):
+        start = self.anchor - timedelta(days=self.rng.uniform(0.5, ACTIVE_WINDOW_DAYS))
+        return _minute(start)
 
-        ps_completed = self.ref_id("PARTICIPANT_STATUS", "COMPLETED")
-        ps_active = self.ref_id("PARTICIPANT_STATUS", "ACTIVE")
-        ps_pending = self.ref_id("PARTICIPANT_STATUS", "PENDING")
-        ps_rejected = self.ref_id("PARTICIPANT_STATUS", "REJECTED")
-        ps_cancelled = self.ref_id("PARTICIPANT_STATUS", "CANCELLED")
-
-        wf_completed = self.ref_id("WORKFLOW_STATUS", "COMPLETED")
-        wf_active = self.ref_id("WORKFLOW_STATUS", "ACTIVE")
-        wf_rejected = self.ref_id("WORKFLOW_STATUS", "REJECTED")
-        wf_purpose = self.ref_id(
-            "WORKFLOW_PURPOSE_TYPE", "FULL_REVIEW_APPROVAL_SIGNATURE"
+    def _audit(self, idx, when, actor, event_type, record_type, record_id,
+               prior=None, new=None, reason="Generated scale data."):
+        self.audit_rows.append(
+            (when, idx, actor, event_type, record_type, record_id,
+             prior, new, reason)
         )
 
-        # --- pick role-correct actors (round-robin over the pool) ---
-        owner_uid, _ = pool["Document Owner"][idx % len(pool["Document Owner"])]
-        rev_uid, rev_rid = pool["Reviewer"][idx % len(pool["Reviewer"])]
-        app_uid, app_rid = pool["Approver"][idx % len(pool["Approver"])]
-        sig_uid, sig_rid = pool["Signer"][idx % len(pool["Signer"])]
+    # --------------------------------------------------------
+    # Generate one workflow bundle.
+    # --------------------------------------------------------
+    def create_bundle(self, idx, pool, is_active):
+        rng = self.rng
 
-        # --- build a valid timeline (all CHECKs satisfied) ---
-        base = datetime(2026, 1, 1, 9, 0, 0) + timedelta(days=idx % 300)
-        start = base
-        rev_act = start
-        rev_comp = rev_act + timedelta(hours=6)
-        rev_due = rev_act + timedelta(days=1)
-        app_act = rev_comp
-        app_comp = app_act + timedelta(hours=20)
-        app_due = app_act + timedelta(days=2)
-        sig_act = app_comp
-        sig_comp = sig_act + timedelta(hours=5)
-        sig_due = sig_act + timedelta(days=1)
-        expiration = start + timedelta(days=30)
-        wf_completion = sig_comp
+        org_name, _, speed, reject_mul = _weighted(rng, ORGANIZATIONS)
+        purpose_code, _, step_types = _weighted(rng, PURPOSES)
+        classification = _weighted(rng, CLASSIFICATIONS)[0]
+        kind = rng.choice(DOCUMENT_KINDS)
 
-        # --- Document ---
+        org_pool = pool[org_name]
+        owner_uid, _ = rng.choice(org_pool["Document Owner"])
+        actors = [rng.choice(org_pool[ROLE_FOR_STEP[t]]) for t in step_types]
+
+        # ---- outcome and start time ----
+        if is_active:
+            outcome = "ACTIVE"
+            start = self._active_start()
+        else:
+            weights = []
+            for code, weight in HISTORICAL_OUTCOMES:
+                if code == "REJECTED":
+                    weight = weight * reject_mul if "APPROVAL" in step_types else 0.0
+                weights.append(weight)
+            outcome = rng.choices(
+                [c for c, _ in HISTORICAL_OUTCOMES], weights=weights, k=1
+            )[0]
+            start = self._historical_start()
+        expiration = start + timedelta(days=EXPIRATION_DAYS)
+
+        # ---- simulate the step timeline ----
+        timeline = []  # (activation, natural completion, due) per step
+        t = start
+        for step_type in step_types:
+            act = t
+            comp = _minute(act + timedelta(hours=self._step_hours(step_type, speed)))
+            if comp <= act:
+                comp = act + timedelta(minutes=1)
+            due = act + timedelta(days=STEP_TIMING[step_type][4])
+            timeline.append((act, comp, due))
+            t = comp
+
+        # k = index of the step where the workflow stopped; len = all done.
+        n_steps = len(step_types)
+        if outcome == "COMPLETED":
+            k = n_steps
+        elif outcome == "REJECTED":
+            k = step_types.index("APPROVAL")
+        elif outcome in ("CANCELLED", "EXPIRED"):
+            k = rng.randrange(n_steps)
+        else:  # ACTIVE: in progress at the anchor time
+            k = next((i for i, (_, c, _) in enumerate(timeline) if c > self.anchor),
+                     n_steps - 1)  # all would be done: last step is stalled
+
+        cancel_at = None
+        if outcome == "CANCELLED":
+            act_k, comp_k, _ = timeline[k]
+            cancel_at = _minute(act_k + (comp_k - act_k) * rng.uniform(0.2, 0.9))
+            if cancel_at <= act_k:
+                cancel_at = act_k + timedelta(minutes=1)
+
+        # ---- Document + version ----
         self.cur.execute(
             """
             INSERT INTO Document
@@ -379,13 +530,14 @@ class ScaleGenerator:
                  ClassificationID, LifecycleStatusID)
             VALUES (%s, %s, %s, %s, %s)
             """,
-            (f"{DOC_TITLE_PREFIX}{idx:05d}",
-             "Generated scale-test document.",
-             owner_uid, classification, doc_active),
+            (f"{DOC_TITLE_PREFIX}{idx:05d} {kind}",
+             f"Generated {kind.lower()} for {org_name}.",
+             owner_uid,
+             self.ref_id("DOCUMENT_CLASSIFICATION", classification),
+             self.ref_id("DOCUMENT_STATUS", "ACTIVE")),
         )
         doc_id = self.cur.lastrowid
 
-        # --- DocumentVersion (LOCKED directly; no trigger fires) ---
         self.cur.execute(
             """
             INSERT INTO DocumentVersion
@@ -394,10 +546,9 @@ class ScaleGenerator:
                  CurrentVersionStatusID, LockedDateTime)
             VALUES (%s, 1, %s, %s, %s, %s, %s)
             """,
-            (doc_id, "Generated scale-test version.",
-             start, owner_uid, ver_locked, start),
+            (doc_id, "Generated scale-test version.", start, owner_uid,
+             self.ref_id("DOCUMENT_VERSION_STATUS", "LOCKED"), start),
         )
-        # weak entity: fetch surrogate id
         self.cur.execute(
             "SELECT DocumentVersionID FROM DocumentVersion "
             "WHERE DocumentID = %s AND VersionNumber = 1",
@@ -405,38 +556,70 @@ class ScaleGenerator:
         )
         ver_id = self.cur.fetchone()[0]
 
-        # --- Workflow (status depends on outcome) ---
-        wf_status = {
-            "COMPLETED": wf_completed,
-            "ACTIVE": wf_active,
-            "REJECTED": wf_rejected,
-        }[outcome]
-        completion_val = wf_completion if outcome == "COMPLETED" else None
+        # ---- Workflow (timestamps as the real engine sets them) ----
+        completion = None
+        if outcome == "COMPLETED":
+            completion = timeline[-1][1]
+        elif outcome == "EXPIRED":
+            completion = expiration
+        cancellation_reason = rng.choice(CANCELLATION_REASONS) if outcome == "CANCELLED" else None
+
         self.cur.execute(
             """
             INSERT INTO Workflow
                 (DocumentID, DocumentVersionID, InitiatorUserID,
                  WorkflowPurposeTypeID, WorkflowStatusID,
-                 StartDateTime, CompletionDateTime, ExpirationDateTime)
-            VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                 StartDateTime, CompletionDateTime,
+                 CancellationDateTime, CancellationReason,
+                 ExpirationDateTime)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
             """,
-            (doc_id, ver_id, owner_uid, wf_purpose, wf_status,
-             start, completion_val, expiration),
+            (doc_id, ver_id, owner_uid,
+             self.ref_id("WORKFLOW_PURPOSE_TYPE", purpose_code),
+             self.ref_id("WORKFLOW_STATUS", outcome),
+             start, completion, cancel_at, cancellation_reason, expiration),
         )
         wf_id = self.cur.lastrowid
+        rows = 3  # document, version, workflow
 
-        # --- step/participant statuses depend on outcome ---
-        if outcome == "COMPLETED":
-            step_states = (ss_completed, ss_completed, ss_completed)
-            part_states = (ps_completed, ps_completed, ps_completed)
-        elif outcome == "ACTIVE":
-            step_states = (ss_completed, ss_active, ss_pending)
-            part_states = (ps_completed, ps_active, ps_pending)
-        else:  # REJECTED
-            step_states = (ss_completed, ss_cancelled, ss_cancelled)
-            part_states = (ps_completed, ps_rejected, ps_cancelled)
+        self._audit(idx, start, owner_uid, "WORKFLOW_INITIATED", "Workflow",
+                    wf_id, "DRAFT", "ACTIVE")
 
-        def add_step(seq, step_type, status, act, comp, due):
+        # ---- steps, participants, decisions, signatures ----
+        last_actor = owner_uid
+        for i, step_type in enumerate(step_types):
+            act, comp, due = timeline[i]
+            uid, rid = actors[i]
+
+            if i < k:
+                state = "COMPLETED"
+            elif i == k and outcome == "ACTIVE":
+                state = "ACTIVE"
+            elif i == k and outcome == "REJECTED":
+                state = "REJECTED"
+            elif i == k:  # CANCELLED / EXPIRED while this step was open
+                state = "INTERRUPTED"
+            elif outcome == "ACTIVE":
+                state = "PENDING"
+            else:
+                state = "NEVER_STARTED"
+
+            # (step status, participant status, activation, step completion,
+            #  participant completion, due)
+            if state == "COMPLETED":
+                spec = ("COMPLETED", "COMPLETED", act, comp, comp, due)
+            elif state == "ACTIVE":
+                spec = ("ACTIVE", "ACTIVE", act, None, None, due)
+            elif state == "REJECTED":
+                spec = ("CANCELLED", "REJECTED", act, None, comp, due)
+            elif state == "INTERRUPTED":
+                spec = ("CANCELLED", "CANCELLED", act, None, None, due)
+            elif state == "PENDING":
+                spec = ("PENDING", "PENDING", None, None, None, None)
+            else:
+                spec = ("CANCELLED", "CANCELLED", None, None, None, None)
+            step_status, part_status, s_act, s_comp, p_comp, s_due = spec
+
             self.cur.execute(
                 """
                 INSERT INTO WorkflowStep
@@ -445,12 +628,11 @@ class ScaleGenerator:
                      ActivationDateTime, CompletionDateTime, DueDateTime)
                 VALUES (%s, %s, %s, 'ALL_REQUIRED', %s, %s, %s, %s)
                 """,
-                (wf_id, seq, step_type, status, act, comp, due),
+                (wf_id, i + 1, self.ref_id("STEP_TYPE", step_type),
+                 self.ref_id("STEP_STATUS", step_status), s_act, s_comp, s_due),
             )
-            return self.cur.lastrowid
+            step_id = self.cur.lastrowid
 
-        def add_participant(step_id, uid, rid, action, status,
-                            act, comp, due):
             self.cur.execute(
                 """
                 INSERT INTO WorkflowParticipant
@@ -459,113 +641,117 @@ class ScaleGenerator:
                      ActivationDateTime, CompletionDateTime, DueDateTime)
                 VALUES (%s, %s, %s, %s, %s, TRUE, %s, %s, %s)
                 """,
-                (step_id, uid, rid, action, status, act, comp, due),
+                (step_id, uid, rid, self.ref_id("ASSIGNED_ACTION", step_type),
+                 self.ref_id("PARTICIPANT_STATUS", part_status),
+                 s_act, p_comp, s_due),
             )
-            return self.cur.lastrowid
+            part_id = self.cur.lastrowid
+            rows += 2
 
-        # REVIEW step (always completed in every outcome)
-        s1 = add_step(1, st_type_review, step_states[0],
-                      rev_act, rev_comp, rev_due)
-        p1 = add_participant(s1, rev_uid, rev_rid, act_review,
-                             part_states[0], rev_act, rev_comp, rev_due)
+            if state == "COMPLETED":
+                last_actor = uid
+                if step_type == "REVIEW":
+                    self._audit(idx, comp, uid, "REVIEW_COMPLETED",
+                                "WorkflowParticipant", part_id, "ACTIVE", "COMPLETED")
+                elif step_type == "APPROVAL":
+                    self.cur.execute(
+                        """
+                        INSERT INTO ApprovalDecision
+                            (WorkflowParticipantID, DecisionValueID,
+                             DecisionDateTime, Comments, RejectionReason)
+                        VALUES (%s, %s, %s, %s, NULL)
+                        """,
+                        (part_id, self.ref_id("APPROVAL_DECISION", "APPROVED"),
+                         comp, "Generated approval."),
+                    )
+                    rows += 1
+                    self._audit(idx, comp, uid, "APPROVAL_RECORDED",
+                                "ApprovalDecision", self.cur.lastrowid, None, "APPROVED")
+                else:  # SIGNATURE
+                    self.cur.execute(
+                        """
+                        INSERT INTO Signature
+                            (WorkflowParticipantID, DocumentVersionID,
+                             SigningDateTime, SignatureStatusID,
+                             SignatureMethod, SignatureReference)
+                        VALUES (%s, %s, %s, %s, %s, %s)
+                        """,
+                        (part_id, ver_id, comp,
+                         self.ref_id("SIGNATURE_STATUS", "SIGNED"),
+                         "TYPED_NAME", f"SCALE-SIG-{idx:05d}"),
+                    )
+                    rows += 1
+                    self._audit(idx, comp, uid, "SIGNATURE_RECORDED",
+                                "Signature", self.cur.lastrowid, None, "SIGNED")
 
-        # APPROVAL step
-        appr_comp = app_comp if outcome in ("COMPLETED", "REJECTED") else None
-        s2 = add_step(2, st_type_appr, step_states[1],
-                      app_act,
-                      app_comp if outcome == "COMPLETED" else None,
-                      app_due)
-        p2 = add_participant(s2, app_uid, app_rid, act_appr,
-                             part_states[1], app_act, appr_comp, app_due)
+                # The workflow moved on to its next step.
+                if i < n_steps - 1:
+                    self._audit(idx, comp, uid, "WORKFLOW_PROGRESS", "Workflow",
+                                wf_id, f"STEP {i + 1}", f"STEP {i + 2}")
 
-        # SIGNATURE step
-        sig_act_val = sig_act if outcome == "COMPLETED" else None
-        sig_comp_val = sig_comp if outcome == "COMPLETED" else None
-        sig_due_val = sig_due if outcome == "COMPLETED" else None
-        s3 = add_step(3, st_type_sign, step_states[2],
-                      sig_act_val, sig_comp_val, sig_due_val)
-        # participant due must be >= activation; keep NULL when not active
-        p3 = add_participant(s3, sig_uid, sig_rid, act_sign,
-                             part_states[2],
-                             sig_act_val, sig_comp_val, sig_due_val)
+            elif state == "REJECTED":
+                reason = rng.choice(REJECTION_REASONS)
+                self.cur.execute(
+                    """
+                    INSERT INTO ApprovalDecision
+                        (WorkflowParticipantID, DecisionValueID,
+                         DecisionDateTime, Comments, RejectionReason)
+                    VALUES (%s, %s, %s, %s, %s)
+                    """,
+                    (part_id, self.ref_id("APPROVAL_DECISION", "REJECTED"),
+                     comp, "Generated rejection.", reason),
+                )
+                rows += 1
+                self._audit(idx, comp, uid, "APPROVAL_REJECTED",
+                            "ApprovalDecision", self.cur.lastrowid, None, "REJECTED", reason)
+                self._audit(idx, comp, uid, "WORKFLOW_REJECTED", "Workflow",
+                            wf_id, "ACTIVE", "REJECTED", reason)
 
-        rows = 1 + 1 + 1 + 3 + 3  # doc, ver, wf, 3 steps, 3 participants
-
-        # --- ApprovalDecision (COMPLETED->APPROVED, REJECTED->REJECTED) ---
+        # ---- terminal workflow event ----
         if outcome == "COMPLETED":
-            self.cur.execute(
-                """
-                INSERT INTO ApprovalDecision
-                    (WorkflowParticipantID, DecisionValueID,
-                     DecisionDateTime, Comments, RejectionReason)
-                VALUES (%s, %s, %s, %s, NULL)
-                """,
-                (p2, self.ref_id("APPROVAL_DECISION", "APPROVED"),
-                 app_comp, "Generated approval."),
-            )
-            rows += 1
-        elif outcome == "REJECTED":
-            self.cur.execute(
-                """
-                INSERT INTO ApprovalDecision
-                    (WorkflowParticipantID, DecisionValueID,
-                     DecisionDateTime, Comments, RejectionReason)
-                VALUES (%s, %s, %s, %s, %s)
-                """,
-                (p2, self.ref_id("APPROVAL_DECISION", "REJECTED"),
-                 app_comp, "Generated rejection.",
-                 "Generated rejection reason for scale data."),
-            )
-            rows += 1
+            self._audit(idx, completion, last_actor, "WORKFLOW_COMPLETED",
+                        "Workflow", wf_id, "ACTIVE", "COMPLETED")
+        elif outcome == "CANCELLED":
+            self._audit(idx, cancel_at, owner_uid, "WORKFLOW_CANCELLED",
+                        "Workflow", wf_id, "ACTIVE", "CANCELLED", cancellation_reason)
+        elif outcome == "EXPIRED":
+            # System-driven: no human actor.
+            self._audit(idx, expiration, None, "WORKFLOW_EXPIRED",
+                        "Workflow", wf_id, "ACTIVE", "EXPIRED",
+                        "Expiration time reached.")
 
-        # --- Signature (only on COMPLETED) ---
-        if outcome == "COMPLETED":
-            self.cur.execute(
-                """
-                INSERT INTO Signature
-                    (WorkflowParticipantID, DocumentVersionID,
-                     SigningDateTime, SignatureStatusID,
-                     SignatureMethod, SignatureReference)
-                VALUES (%s, %s, %s, %s, %s, %s)
-                """,
-                (p3, ver_id, sig_comp,
-                 self.ref_id("SIGNATURE_STATUS", "SIGNED"),
-                 "TYPED_NAME", f"SCALE-SIG-{idx:05d}"),
-            )
-            rows += 1
-
-        # --- AuditLog (initiation + terminal event) ---
-        self.cur.execute(
-            """
-            INSERT INTO AuditLog
-                (ActorUserID, EventType, AffectedRecordType,
-                 AffectedRecordID, TransactionReference,
-                 PriorValueContext, NewValueContext, ChangeReason)
-            VALUES (%s, 'WORKFLOW_INITIATED', 'Workflow', %s, %s,
-                    NULL, 'Scale workflow activated', 'Generated scale data.')
-            """,
-            (owner_uid, wf_id, f"{AUDIT_TXN_PREFIX}{idx:05d}-INIT"),
-        )
-        terminal_event = {
-            "COMPLETED": "WORKFLOW_COMPLETED",
-            "ACTIVE": "WORKFLOW_PROGRESS",
-            "REJECTED": "APPROVAL_REJECTED",
-        }[outcome]
-        self.cur.execute(
-            """
-            INSERT INTO AuditLog
-                (ActorUserID, EventType, AffectedRecordType,
-                 AffectedRecordID, TransactionReference,
-                 PriorValueContext, NewValueContext, ChangeReason)
-            VALUES (%s, %s, 'Workflow', %s, %s, 'ACTIVE', %s, 'Generated scale data.')
-            """,
-            (owner_uid, terminal_event, wf_id,
-             f"{AUDIT_TXN_PREFIX}{idx:05d}-TERM", outcome),
-        )
-        rows += 2
+        self.stats[f"outcome:{outcome}"] += 1
+        self.stats[f"purpose:{purpose_code}"] += 1
+        self.stats[f"org:{org_name}"] += 1
         return rows
 
-    def run(self):
+    # --------------------------------------------------------
+    # Audit rows are written last, sorted by event time, so that
+    # AuditLogID order follows time order (as in a live system).
+    # --------------------------------------------------------
+    def flush_audit(self, chunk=2000):
+        self.audit_rows.sort(key=lambda r: (r[0], r[1]))
+        seq = Counter()
+        params = []
+        for when, idx, actor, event_type, record_type, record_id, prior, new, reason in self.audit_rows:
+            seq[idx] += 1
+            params.append((
+                actor, when, event_type, record_type, record_id,
+                f"{AUDIT_TXN_PREFIX}{idx:05d}-{seq[idx]:02d}",
+                prior, new, reason,
+            ))
+        sql = """
+            INSERT INTO AuditLog
+                (ActorUserID, EventDateTime, EventType, AffectedRecordType,
+                 AffectedRecordID, TransactionReference,
+                 PriorValueContext, NewValueContext, ChangeReason)
+            VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+        """
+        for start in range(0, len(params), chunk):
+            self.cur.executemany(sql, params[start:start + chunk])
+        return len(params)
+
+    def run(self, progress_every=1000):
         # Rerun safety: committed Signature / ApprovalDecision scale rows
         # are immutable (append-only triggers), so a destructive re-run
         # cannot purge them. Refuse with a clear message instead of
@@ -574,24 +760,23 @@ class ScaleGenerator:
         if immutable > 0:
             raise ScaleDataExistsError(immutable)
 
-        total = 0
         self.purge_previous()
-        pool = self.create_user_pool()
-        pool_rows = sum(POOL.values()) * 2  # user + userrole each
-        total += pool_rows
+        pool, users = self.create_user_pool()
+        pool_rows = users * 2  # user + userrole each
+        total = pool_rows
 
-        # Expand outcome weights into a per-bundle list.
-        plan = []
-        for outcome, weight in OUTCOME_WEIGHTS:
-            plan += [outcome] * round(self.bundles * weight)
-        # pad/trim to exact bundle count
-        while len(plan) < self.bundles:
-            plan.append("COMPLETED")
-        plan = plan[: self.bundles]
+        n_active = round(self.bundles * ACTIVE_SHARE)
+        plan = [True] * n_active + [False] * (self.bundles - n_active)
+        self.rng.shuffle(plan)
 
-        for idx, outcome in enumerate(plan, start=1):
-            total += self.create_bundle(idx, outcome, pool)
+        for idx, is_active in enumerate(plan, start=1):
+            total += self.create_bundle(idx, pool, is_active)
+            if progress_every and idx % progress_every == 0:
+                print(f"  ... {idx}/{self.bundles} bundles", file=sys.stderr)
 
+        audit = self.flush_audit()
+        total += audit
+        self.stats["audit_rows"] = audit
         return total, pool_rows
 
 
@@ -612,9 +797,19 @@ def load_db_config():
     return host, port, user, password
 
 
+def print_summary(gen, total, pool_rows, bundles):
+    s = gen.stats
+    print(f"  rows: ~{total} ({pool_rows} user/role rows, "
+          f"{s['audit_rows']} audit rows, {bundles} workflows)")
+    for prefix in ("outcome", "purpose", "org"):
+        parts = sorted((k.split(":", 1)[1], v) for k, v in s.items()
+                       if k.startswith(prefix + ":"))
+        print(f"  {prefix:8}: " + ", ".join(f"{k}={v}" for k, v in parts))
+
+
 def main():
     parser = argparse.ArgumentParser(
-        description="Generate ~2,000 reproducible scale-test business records."
+        description="Generate reproducible, realistic scale-test workflow data."
     )
     parser.add_argument(
         "--database", required=True,
@@ -622,13 +817,28 @@ def main():
     )
     parser.add_argument(
         "--bundles", type=int, default=DEFAULT_BUNDLES,
-        help=f"Number of full workflow bundles (default {DEFAULT_BUNDLES}).",
+        help=f"Number of workflows to generate (default {DEFAULT_BUNDLES}).",
+    )
+    parser.add_argument(
+        "--seed", type=int, default=DEFAULT_SEED,
+        help=f"Random seed (default {DEFAULT_SEED}). Same seed + anchor = same data.",
+    )
+    parser.add_argument(
+        "--anchor-date", type=date.fromisoformat, default=None,
+        help="Generated history ends at this date (YYYY-MM-DD; default today). "
+             "Must not be in the future.",
     )
     parser.add_argument(
         "--dry-run", action="store_true",
         help="Generate inside a transaction, report counts, then ROLL BACK.",
     )
     args = parser.parse_args()
+
+    anchor_day = args.anchor_date or date.today()
+    if anchor_day > date.today():
+        print("ERROR: --anchor-date may not be in the future.", file=sys.stderr)
+        sys.exit(1)
+    anchor = datetime.combine(anchor_day, time(0, 0))
 
     host, port, user, password = load_db_config()
 
@@ -637,7 +847,7 @@ def main():
         database=args.database, autocommit=False,
     )
     try:
-        gen = ScaleGenerator(conn, args.database, args.bundles)
+        gen = ScaleGenerator(conn, args.database, args.bundles, args.seed, anchor)
         try:
             total, pool_rows = gen.run()
         except ScaleDataExistsError as exists:
@@ -658,18 +868,11 @@ def main():
 
         if args.dry_run:
             conn.rollback()
-            print(
-                f"[DRY RUN] would insert ~{total} rows "
-                f"({pool_rows} one-time user/role rows + "
-                f"{args.bundles} workflow bundles). Rolled back."
-            )
+            print(f"[DRY RUN] seed={args.seed} anchor={anchor_day}. Rolled back.")
         else:
             conn.commit()
-            print(
-                f"SUCCESS: inserted ~{total} generated rows "
-                f"({pool_rows} one-time user/role rows + "
-                f"{args.bundles} workflow bundles). Committed."
-            )
+            print(f"SUCCESS: seed={args.seed} anchor={anchor_day}. Committed.")
+        print_summary(gen, total, pool_rows, args.bundles)
     except Exception as exc:
         conn.rollback()
         print(f"ERROR: generation failed and was rolled back: {exc}",
