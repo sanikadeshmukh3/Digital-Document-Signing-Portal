@@ -89,6 +89,41 @@ def query_df(connection, sql: str, params=None) -> pd.DataFrame:
     finally:
         cursor.close()
 
+def json_safe_value(value):
+    """Convert pandas / datetime values into valid JSON values."""
+
+    if pd.isna(value):
+        return None
+
+    if isinstance(value, (datetime, date)):
+        return value.isoformat()
+
+    # Convert numpy scalar types to native Python values.
+    if hasattr(value, "item"):
+        try:
+            return value.item()
+        except (ValueError, AttributeError):
+            pass
+
+    return value
+
+
+def json_safe_record(record) -> str:
+    """Serialize a pandas row/dict as standards-compliant JSON."""
+
+    if hasattr(record, "to_dict"):
+        record = record.to_dict()
+
+    cleaned = {
+        key: json_safe_value(value)
+        for key, value in record.items()
+    }
+
+    return json.dumps(
+        cleaned,
+        allow_nan=False,
+    )
+
 
 # ============================================================
 # Surrogate Keys
@@ -577,8 +612,7 @@ def build_fact_workflow_event(
                     "Could not resolve AuditLog row "
                     "to a WorkflowID.",
                 "SourcePayload":
-                    json.dumps(event.to_dict(),
-                               default=str),
+                    json_safe_record(event),
             })
 
             continue
@@ -608,8 +642,7 @@ def build_fact_workflow_event(
                     f"Workflow {workflow_id} "
                     "does not exist.",
                 "SourcePayload":
-                    json.dumps(event.to_dict(),
-                               default=str),
+                    json_safe_record(event),
             })
 
             continue
