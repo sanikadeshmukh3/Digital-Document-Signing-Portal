@@ -22,3 +22,6 @@ frontend/.env
 
 # Local warehouse files (DuckDB database and Parquet output)
 warehouse/data/
+warehouse/.env
+warehouse/data/*
+!warehouse/data/.gitkeep
