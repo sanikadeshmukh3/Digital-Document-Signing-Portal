@@ -27,15 +27,22 @@ def get_connection():
     )
 
 
-def call_procedure(name, args):
+def call_procedure(name, args, actor_user_id=None):
     """CALL a stored procedure and return the rows of its result sets.
     The protected write procedures in this project commit/rollback internally,
     so this function intentionally does not create a second transaction.
+
+    actor_user_id: the portal user making the change. It is put in the
+    session variable @audit_user_id on THIS connection, where the audit
+    history triggers read it into ChangedByUserID (MySQL itself only
+    sees the service login). Each call opens its own connection, so the
+    value cannot leak into another request.
     """
     conn = get_connection()
     cur = None
     try:
         cur = conn.cursor(dictionary=True)
+        cur.execute("SET @audit_user_id = %s", (actor_user_id,))
         cur.callproc(name, args)
         return [
             row

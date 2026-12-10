@@ -20,7 +20,7 @@ from fastapi import Body, FastAPI, HTTPException, Query, Request, status
 from pydantic import BaseModel, Field
 from fastapi.middleware.cors import CORSMiddleware
 
-from app import db, grid
+from app import audit, db, grid
 
 app = FastAPI(title="Document Signing Portal API", version="1.1.0")
 app.add_middleware(
@@ -333,6 +333,7 @@ def execute_workflow_action(
             db.call_procedure,
             "sp_cancel_workflow",
             [workflow_id, body.currentUserId, reason],
+            body.currentUserId,
         )
     elif transition_code == "REJECT_WORKFLOW":
         # Rejecting the workflow = recording a REJECTED decision on this
@@ -354,6 +355,7 @@ def execute_workflow_action(
                 None,
                 reason,
             ],
+            body.currentUserId,
         )
 
     return {
@@ -615,6 +617,7 @@ def initiate_workflow(body: InitiateWorkflowRequest):
             body.expirationDateTime,
             _steps_json(body.steps),
         ],
+        body.ownerUserId,
     )
     workflow_id = rows[0]["WorkflowID"] if rows else None
     return {"created": True, "workflowId": workflow_id}
@@ -629,6 +632,7 @@ def complete_review_acknowledgement(
         db.call_procedure,
         "sp_complete_review_acknowledgement",
         [workflow_participant_id, body.currentUserId],
+        body.currentUserId,
     )
     return {
         "completed": True,
@@ -663,6 +667,7 @@ def record_approval(
             body.comments,
             body.rejectionReason,
         ],
+        body.currentUserId,
     )
     return {
         "recorded": True,
@@ -698,6 +703,7 @@ def record_signature(
             body.signatureMethod,
             body.signatureReference,
         ],
+        body.currentUserId,
     )
     return {
         "recorded": True,
@@ -712,6 +718,7 @@ def cancel_workflow(workflow_id: int, body: CancelWorkflowRequest):
         db.call_procedure,
         "sp_cancel_workflow",
         [workflow_id, body.currentUserId, body.cancellationReason],
+        body.currentUserId,
     )
     return {"cancelled": True, "workflowId": workflow_id}
 
@@ -733,6 +740,7 @@ def create_document_version(
             body.versionNumber,
             body.effectiveInformation,
         ],
+        body.ownerUserId,
     )
     result = rows[0] if rows else {}
     return {
@@ -778,3 +786,59 @@ def daily_dashboard():
             "gridUrl": "/api/workflows?" + urlencode(drilldown),
         })
     return {"metrics": metrics}
+
+
+# ============================================================
+# Audit trail (docs/Audit_Trail_Design.md)
+# ============================================================
+
+# 8. Audit grid: one row per attribute change, across all history tables
+@app.get("/api/audit")
+def list_audit_changes(
+    request: Request,
+    # Declared so they appear on /docs. The whitelist in audit.py is
+    # what actually decides which parameters are allowed.
+    limit: Optional[int] = Query(None, description="Default 50; max 200"),
+    cursor: Optional[str] = Query(None, description="nextCursor from previous page"),
+    sort: Optional[str] = Query(None, description="newest (default) or oldest"),
+    entity: Optional[str] = Query(None, description="DOCUMENT, DOCUMENT_VERSION, WORKFLOW, WORKFLOW_STEP, WORKFLOW_PARTICIPANT"),
+    entityId: Optional[int] = Query(None, description="ID of the changed record"),
+    workflowId: Optional[int] = Query(None, description="A workflow and its steps/participants"),
+    documentId: Optional[int] = Query(None, description="A document and its versions/workflows"),
+    changedBy: Optional[int] = Query(None, description="Portal user ID"),
+    from_: Optional[str] = Query(None, alias="from", description="e.g. 2026-11-01"),
+    to: Optional[str] = Query(None, description="exclusive upper bound"),
+):
+    q = grid_request(audit.build_page_query, request.query_params)
+    rows = run(db.query, q.sql, q.params)
+
+    has_more = len(rows) > q.limit
+    rows = rows[:q.limit]
+    return {
+        "items": rows,
+        "limit": q.limit,
+        "sort": q.sort,
+        "hasMore": has_more,
+        "nextCursor": audit.encode_cursor(rows[-1]) if has_more else None,
+    }
+
+
+# 9. Snapshot: the full record as it was at one moment (as-of query)
+@app.get("/api/audit/{entity}/{entity_id}/as-of")
+def audit_as_of(
+    entity: str,
+    entity_id: int,
+    at: str = Query(..., description="e.g. 2026-11-03T23:59:00"),
+):
+    try:
+        sql, params = audit.build_as_of_query(entity, entity_id, at)
+    except grid.GridRequestError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    rows = run(db.query, sql, params)
+    return {
+        "entity": entity.upper(),
+        "entityId": entity_id,
+        "at": at,
+        # None = the record did not exist at that moment (or was deleted).
+        "snapshot": rows[0] if rows else None,
+    }

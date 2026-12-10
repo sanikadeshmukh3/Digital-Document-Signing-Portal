@@ -50,9 +50,11 @@ class FakeDb:
         self.procedures = procedures or {}
         self.query_rows = query_rows or []
         self.calls = []
+        self.actors = []
 
-    def call_procedure(self, name, args):
+    def call_procedure(self, name, args, actor_user_id=None):
         self.calls.append((name, args))
+        self.actors.append(actor_user_id)
         return self.procedures.get(name, [])
 
     def query(self, sql, params):

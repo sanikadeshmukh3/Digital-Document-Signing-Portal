@@ -89,7 +89,7 @@ def test_actions_expose_ui_metadata(monkeypatch):
 def test_cancel_calls_protected_procedure(monkeypatch):
     seen = {}
 
-    def fake_call(name, args):
+    def fake_call(name, args, actor_user_id=None):
         seen["name"] = name
         seen["args"] = args
         return []
@@ -108,7 +108,7 @@ def test_cancel_calls_protected_procedure(monkeypatch):
 def test_initiate_translates_steps_to_database_json(monkeypatch):
     seen = {}
 
-    def fake_call(name, args):
+    def fake_call(name, args, actor_user_id=None):
         seen["name"] = name
         seen["args"] = args
         return [{"WorkflowID": 321}]
