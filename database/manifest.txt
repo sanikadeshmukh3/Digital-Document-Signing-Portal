@@ -86,6 +86,18 @@ database/03_security/080_allowed_transitions_ui_metadata_grants.sql
 # Phase 7: index for the Completed Today drill-down
 database/01_schema/110_workflow_completion_index.sql
 
+# Schema 1.6.0 - Audit trail (temporal history tables)
+database/01_schema/120_document_history_tables.sql
+database/01_schema/130_workflow_history_tables.sql
+database/01_schema/140_workflow_participant_history_table.sql
+database/02_programability/170_document_history_triggers.sql
+database/02_programability/180_workflow_history_triggers.sql
+database/02_programability/190_workflow_participant_history_triggers.sql
+database/04_seed/060_audit_history_baseline.sql
+database/03_security/090_audit_history_grants.sql
+database/02_programability/200_audit_grid_view.sql
+database/03_security/100_audit_grid_grants.sql
+
 # --- 5. Validation ---
 database/05_validation/010_object_validation.sql
 database/05_validation/020_data_validation.sql
@@ -99,3 +111,4 @@ database/05_validation/080_workflow_grid_paging_tests.sql
 database/05_validation/090_screen_metadata_validation.sql
 database/05_validation/100_workflow_dashboard_validation.sql
 database/05_validation/110_workflow_performance_index_validation.sql
+database/05_validation/120_audit_history_validation.sql
