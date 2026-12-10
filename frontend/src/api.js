@@ -68,6 +68,11 @@ export const getIndicatorValues = (indicatorName) => request(`/api/indicators/${
 export const getScreen = (screenCode) => request(`/api/screens/${enc(screenCode)}`);
 export const validateScreen = (screenCode, values) => post(`/api/screens/${enc(screenCode)}/validate`, values);
 
+// Audit trail (vw_AuditGrid + history-table snapshots)
+export const getAuditChanges = (params = {}) => request(`/api/audit${qs(params)}`);
+export const getAuditSnapshot = (entity, entityId, at) =>
+  request(`/api/audit/${enc(entity)}/${entityId}/as-of${qs({ at })}`);
+
 // Simulated signed-in user
 export const getUser = (userId) => request(`/api/users/${userId}`);
 
