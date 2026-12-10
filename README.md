@@ -745,6 +745,137 @@ Additional triggers prevent modification/deletion of protected finalized records
 
 Audit-history views support chronological reconstruction of business activity.
 
+## 20.1 Audit Trail: Temporal History Tables (Schema 1.6.0)
+
+`AuditLog` records business **events**. The audit trail records data
+**state**: every version of every core record, when it was valid, and who
+changed it. Full design: [`docs/Audit_Trail_Design.md`](docs/Audit_Trail_Design.md).
+
+| Core table | History table |
+|---|---|
+| `Document` | `DocumentHistory` |
+| `DocumentVersion` | `DocumentVersionHistory` |
+| `Workflow` | `WorkflowHistory` |
+| `WorkflowStep` | `WorkflowStepHistory` |
+| `WorkflowParticipant` | `WorkflowParticipantHistory` |
+
+Each history table mirrors every column of its source table, plus
+`HistoryID`, `ValidFrom`, `ValidTo` (`NULL` = current version), `ChangeType`
+(`INSERT` / `UPDATE` / `DELETE` / `BASELINE`), `ChangedByUserID` and
+`ChangedByDbLogin`.
+
+`Signature` and `ApprovalDecision` have no history tables. They are already
+immutable, so each row only ever has one version.
+
+How it works:
+
+- **Capture:** `AFTER INSERT/UPDATE/DELETE` triggers on each core table
+  close the current version and open the new one, in the same transaction
+  as the change.
+- **Who:** before each write, the application service runs
+  `SET @audit_user_id = <acting user>` on its connection, and the triggers
+  record it. SQL scripts set the variable themselves.
+- **Append-only:** triggers on the history tables reject every change except
+  closing the current version, and reject all deletes. No role has
+  INSERT, UPDATE or DELETE on them.
+- **Baseline:** rows that existed before the triggers were created get one
+  `BASELINE` version (`database/04_seed/060_audit_history_baseline.sql`).
+- **Audit grid:** `vw_AuditGrid` compares each version with the previous
+  one (`LAG`) and returns one row per changed attribute, across all five
+  history tables.
+
+Build-time validation (`database/05_validation/120_audit_history_validation.sql`)
+fails the build if:
+
+- a history table, trigger or the view is missing
+- a history table is missing a column of its source table
+- a live record does not have exactly one current version
+- a role can write to history
+
+## 20.2 Audit Trail Demo
+
+Run the demo against a built database:
+
+```bash
+mysql -u <admin user> -p <database> < database/06_demo_tests/130_audit_history_demo.sql
+```
+
+Expected final line:
+
+```text
+35  0  ALL AUDIT TRAIL CHECKS PASSED
+```
+
+The script shows:
+
+- capture of insert, update, a no-op update and delete
+- temporal queries: the full history of a record, the record as of a past
+  moment, and the current version
+- the audit grid
+- a workflow cancellation cascading to its steps and participants, and a
+  rollback removing the history together with the change
+- the append-only protections
+
+Each run leaves one demo document's history behind (ending in a `DELETE`
+tombstone) on purpose: the record is gone, but its audit trail is not.
+
+Example temporal queries:
+
+```sql
+-- Full life of one workflow
+SELECT * FROM WorkflowHistory
+WHERE WorkflowID = 2 ORDER BY ValidFrom, HistoryID;
+
+-- The workflow as it was at a past moment
+SELECT * FROM WorkflowHistory
+WHERE WorkflowID = 2
+  AND ValidFrom <= '2026-12-10 01:50:00'
+  AND (ValidTo IS NULL OR ValidTo > '2026-12-10 01:50:00');
+
+-- Every attribute change to the workflow, its steps and its participants
+SELECT EventDateTime, EntityName, EntityID, AttributeName,
+       OldValue, NewValue, ChangeType, ChangedByName
+FROM vw_AuditGrid
+WHERE WorkflowID = 2
+ORDER BY EventDateTime, HistoryID;
+```
+
+## 20.3 Audit Trail Screen and API
+
+With the API and React app running (sections 25.3 and 25.5), open the
+**Audit Trail** tab:
+
+- **Search Changes:** filter by table, record ID, workflow ID (which also
+  covers its steps and participants), changed-by user and date range. Results
+  are `vw_AuditGrid` rows, newest first, with keyset paging.
+- **Record detail:** select a row to open that record's **timeline** of
+  changes, and a **snapshot** of the whole record as of any chosen moment.
+
+To see a change captured:
+
+1. On the **Operations** tab, set an acting user and cancel an `ACTIVE`
+   workflow.
+2. On the **Audit Trail** tab, search that workflow ID. You will see:
+   - the status change, cancellation reason and cancellation date
+   - the cascaded step and participant cancellations
+   - all of them `UPDATE` rows, changed by the acting user
+3. Open the workflow row and view it as of the `BASELINE` entry. The snapshot
+   shows the workflow before the cancellation.
+
+API endpoints:
+
+| Endpoint | Returns |
+|---|---|
+| `GET /api/audit` | Grid rows. Filters: `entity`, `entityId`, `workflowId`, `documentId`, `changedBy`, `from`, `to`; also `sort=newest\|oldest`, `limit`, `cursor` |
+| `GET /api/audit/{entity}/{id}/as-of?at=` | The full snapshot of one record at a moment, or `null` if it did not exist then |
+
+```bash
+curl "http://127.0.0.1:8000/api/audit?workflowId=2&sort=oldest"
+curl "http://127.0.0.1:8000/api/audit/workflow/2/as-of?at=2026-12-10T01:50:00"
+```
+
+Tests: `python -m pytest tests/test_audit.py`.
+
 ---
 
 # 21. Performance and Indexing
