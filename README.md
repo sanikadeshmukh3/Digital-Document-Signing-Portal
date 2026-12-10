@@ -1538,10 +1538,1161 @@ Planned UI additions include:
 - Workflow cancellation
 - Dashboard and grid refresh after successful mutations
 
+# 26. Data Warehouse, ETL, DuckDB, Parquet, and Reporting
+
+The project includes a separate analytical pipeline in addition to the operational MySQL database used by the application.
+
+The operational application and analytical pipeline are intentionally separated:
+
+```text
+React GUI
+    ↓
+FastAPI Application Service
+    ↓
+MySQL Operational Data Store (ODS)
+    ↓
+Python ETL
+    ↓
+Apache Parquet columnar files
+    ↓
+DuckDB analytical warehouse
+    ↓
+MySQL reporting database
+    ↓
+BI-style reporting queries
+```
+
+The ODS remains responsible for transactional workflow operations and database-enforced business rules. The warehouse is optimized for historical aggregation and reporting.
+
+The warehouse pipeline supports:
+
+- Columnar Parquet storage
+- DuckDB analytical queries
+- Dimensional/star-schema modeling
+- Incremental watermark-based loading
+- ETL run tracking
+- Reject quarantine
+- Duplicate protection
+- Workflow-level analytical snapshots
+- Audit-event facts
+- MySQL BI/reporting tables
+- Simulated Power BI queries
+- ODS-to-warehouse reconciliation
 
 ---
 
-# 26. Clean Reproduction Procedure
+## 26.1 Warehouse Repository Structure
+
+The warehouse implementation is kept separate from the operational database build:
+
+```text
+warehouse/
+├── __init__.py
+├── .env
+├── config.example.env
+├── requirements.txt
+│
+├── sql/
+│   ├── 001_etl_control.sql
+│   └── 002_reporting_schema.sql
+│
+├── etl/
+│   ├── __init__.py
+│   └── run_etl.py
+│
+├── queries/
+│   └── 001_bi_pull.sql
+│
+└── data/
+    ├── .gitkeep
+    ├── warehouse.duckdb
+    ├── dim_date.parquet
+    ├── dim_user.parquet
+    ├── dim_document.parquet
+    ├── dim_workflow_purpose.parquet
+    ├── dim_workflow_status.parquet
+    ├── dim_event_type.parquet
+    ├── fact_workflow/
+    │   └── run_<RunID>.parquet
+    └── fact_workflow_event/
+        └── year=<YYYY>/
+            └── month=<MM>/
+                └── run_<RunID>.parquet
+```
+
+Files under `warehouse/data/` are generated warehouse output and should not normally be committed to Git.
+
+The repository `.gitignore` should include:
+
+```gitignore
+warehouse/.env
+warehouse/data/*
+!warehouse/data/.gitkeep
+```
+
+---
+
+## 26.2 Warehouse Python Dependencies
+
+Activate the project virtual environment:
+
+```bash
+source .venv/bin/activate
+```
+
+Install the warehouse dependencies:
+
+```bash
+python -m pip install -r warehouse/requirements.txt
+```
+
+The warehouse uses:
+
+```text
+duckdb
+pandas
+mysql-connector-python
+python-dotenv
+```
+
+DuckDB is used as the analytical SQL engine. Apache Parquet provides the physical columnar storage.
+
+---
+
+## 26.3 Warehouse Configuration
+
+Copy the example configuration if a local warehouse configuration has not yet been created:
+
+```bash
+cp warehouse/config.example.env warehouse/.env
+```
+
+Configure the local MySQL connection information in:
+
+```text
+warehouse/.env
+```
+
+Example structure:
+
+```env
+ODS_DB_HOST=127.0.0.1
+ODS_DB_PORT=3306
+ODS_DB_USER=<local ETL-capable MySQL user>
+ODS_DB_PASSWORD=<local secret>
+ODS_DB_NAME=document_portal_upgrade_demo
+
+WAREHOUSE_DB_HOST=127.0.0.1
+WAREHOUSE_DB_PORT=3306
+WAREHOUSE_DB_USER=<local ETL-capable MySQL user>
+WAREHOUSE_DB_PASSWORD=<local secret>
+
+ETL_DB_NAME=document_portal_etl
+REPORTING_DB_NAME=document_portal_reporting
+
+WAREHOUSE_DATA_DIR=warehouse/data
+ETL_OVERLAP_ROWS=500
+```
+
+The ETL account requires:
+
+- `SELECT` access to the operational ODS
+- read/write access to `document_portal_etl`
+- read/write access to `document_portal_reporting`
+
+Do not commit `warehouse/.env`.
+
+---
+
+## 26.4 Create the ETL Control Database
+
+The ETL control database tracks pipeline execution separately from the operational application.
+
+Run:
+
+```bash
+mysql -u root -p < warehouse/sql/001_etl_control.sql
+```
+
+A successful redirected MySQL script may return no terminal output.
+
+Verify the database:
+
+```bash
+mysql -u root -p
+```
+
+Then:
+
+```sql
+SHOW DATABASES LIKE 'document_portal_etl';
+
+USE document_portal_etl;
+
+SHOW TABLES;
+```
+
+Expected ETL control tables include:
+
+```text
+ETLRun
+ETLReject
+ETLDimensionKey
+ETLLoadedAudit
+```
+
+### ETLRun
+
+`ETLRun` records one row per ETL execution, including:
+
+- run start and completion time
+- previous watermark
+- resulting watermark
+- rows read
+- rows loaded
+- rows rejected
+- execution status
+- error information
+
+Failed ETL runs are intentionally retained for lineage and troubleshooting.
+
+### ETLReject
+
+Rows that cannot be transformed or resolved are quarantined in `ETLReject` rather than silently discarded.
+
+### ETLDimensionKey
+
+This table preserves stable warehouse surrogate-key mappings.
+
+### ETLLoadedAudit
+
+This table records source `AuditLogID` values that have already been successfully loaded and prevents duplicate event facts during overlapping incremental extraction.
+
+---
+
+## 26.5 Create the Reporting Database
+
+Create the BI/reporting database:
+
+```bash
+mysql -u root -p < warehouse/sql/002_reporting_schema.sql
+```
+
+Verify:
+
+```sql
+SHOW DATABASES LIKE 'document_portal_reporting';
+
+USE document_portal_reporting;
+
+SHOW TABLES;
+```
+
+Expected reporting tables include:
+
+```text
+rpt_quarterly_workflow_performance
+rpt_monthly_workflow_status
+rpt_monthly_event_volume
+```
+
+The reporting database represents the serving layer that a BI tool such as Power BI could query.
+
+Power BI itself is not required for this project; SQL queries against these tables simulate BI pulls.
+
+---
+
+## 26.6 Warehouse Star Schema
+
+The analytical warehouse contains two primary fact structures.
+
+### `fact_workflow`
+
+Grain:
+
+```text
+one current analytical row per Workflow
+```
+
+Measures include:
+
+- `IsCompleted`
+- `IsRejected`
+- `IsCancelled`
+- `IsExpired`
+- `IsOverdue`
+- `HoursToComplete`
+- `ParticipantCount`
+
+The physical Parquet files may contain multiple versions of a workflow from multiple ETL runs.
+
+The DuckDB `fact_workflow` view selects the latest version for each `WorkflowID`.
+
+### `fact_workflow_event`
+
+Grain:
+
+```text
+one row per loaded AuditLog event
+```
+
+Measures and identifiers include:
+
+- `SourceAuditLogID`
+- `WorkflowID`
+- `DateKey`
+- `UserKey`
+- `DocumentKey`
+- `PurposeKey`
+- `EventTypeKey`
+- `EventDateTime`
+- `EventCount`
+
+The DuckDB view de-duplicates by `SourceAuditLogID` so retrying or overlapping ETL loads does not create duplicate logical events.
+
+### Dimensions
+
+The warehouse includes:
+
+```text
+dim_date
+dim_user
+dim_document
+dim_workflow_purpose
+dim_workflow_status
+dim_event_type
+```
+
+Dimensions use warehouse surrogate keys while preserving ODS identifiers for source traceability.
+
+An unknown member with warehouse key `-1` is used when an optional relationship cannot be resolved.
+
+---
+
+## 26.7 Run the Initial Warehouse Load
+
+From the repository root with the virtual environment active:
+
+```bash
+python -m warehouse.etl.run_etl
+```
+
+An initial successful run prints output similar to:
+
+```text
+ETL run 1 started (watermark 0 -> 819)
+ETL run 1 succeeded.
+Rows read=<n>, loaded=<n>, rejected=<n>
+New watermark=819
+```
+
+The exact values depend on the current ODS contents.
+
+On the first successful load:
+
+- dimensions are rebuilt from the ODS
+- all current workflows are loaded into the workflow fact
+- eligible audit events are loaded into the event fact
+- Parquet files are generated
+- DuckDB views are created or refreshed
+- BI reporting tables are refreshed
+- the ODS audit watermark is stored in `ETLRun`
+
+A failed run does not advance the successful watermark.
+
+---
+
+## 26.8 Verify Generated Parquet and DuckDB Files
+
+After a successful ETL run:
+
+```bash
+find warehouse/data -type f | sort
+```
+
+Expected output includes files such as:
+
+```text
+warehouse/data/warehouse.duckdb
+warehouse/data/dim_date.parquet
+warehouse/data/dim_user.parquet
+warehouse/data/dim_document.parquet
+warehouse/data/dim_workflow_purpose.parquet
+warehouse/data/dim_workflow_status.parquet
+warehouse/data/dim_event_type.parquet
+warehouse/data/fact_workflow/run_<RunID>.parquet
+warehouse/data/fact_workflow_event/year=<YYYY>/month=<MM>/run_<RunID>.parquet
+```
+
+The `.parquet` files are the physical columnar warehouse storage.
+
+`warehouse.duckdb` stores the analytical catalog and views used to query those files.
+
+---
+
+## 26.9 Query the DuckDB Warehouse
+
+DuckDB can be queried directly through Python.
+
+Use a read-only connection for manual verification:
+
+```bash
+python
+```
+
+Then:
+
+```python
+import duckdb
+
+with duckdb.connect(
+    "warehouse/data/warehouse.duckdb",
+    read_only=True
+) as con:
+    print(
+        con.execute(
+            """
+            SELECT COUNT(*)
+            FROM fact_workflow
+            """
+        ).fetchall()
+    )
+```
+
+Do not copy the Python shell markers `>>>` or `...`; they are displayed by the interpreter and are not part of the code.
+
+The context manager closes the DuckDB connection automatically.
+
+This is important because DuckDB may prevent another process from opening the same persistent database file while a conflicting connection still holds a lock.
+
+To identify a process currently holding the DuckDB file on macOS:
+
+```bash
+lsof warehouse/data/warehouse.duckdb
+```
+
+---
+
+## 26.10 Verify Workflow Status Aggregation in DuckDB
+
+Example analytical query:
+
+```python
+import duckdb
+
+with duckdb.connect(
+    "warehouse/data/warehouse.duckdb",
+    read_only=True
+) as con:
+    print(
+        con.execute(
+            """
+            SELECT
+                s.DisplayName AS WorkflowStatus,
+                COUNT(*) AS WorkflowCount
+            FROM fact_workflow f
+            JOIN dim_workflow_status s
+              ON s.StatusKey = f.StatusKey
+            GROUP BY s.DisplayName
+            ORDER BY s.DisplayName
+            """
+        ).fetchall()
+    )
+```
+
+This demonstrates warehouse-style aggregation over a fact/dimension model rather than querying the normalized ODS directly.
+
+---
+
+## 26.11 Verify Event De-Duplication
+
+The number of logical event rows should equal the number of unique source audit IDs:
+
+```python
+import duckdb
+
+with duckdb.connect(
+    "warehouse/data/warehouse.duckdb",
+    read_only=True
+) as con:
+    print(
+        con.execute(
+            """
+            SELECT
+                COUNT(*) AS TotalRows,
+                COUNT(DISTINCT SourceAuditLogID)
+                    AS UniqueSourceRows
+            FROM fact_workflow_event
+            """
+        ).fetchall()
+    )
+```
+
+The two values should match.
+
+Example:
+
+```text
+[(427, 427)]
+```
+
+A mismatch indicates duplicate logical event facts and should be investigated.
+
+---
+
+## 26.12 Verify ETL Run History
+
+Connect to MySQL:
+
+```bash
+mysql -u root -p
+```
+
+Then:
+
+```sql
+USE document_portal_etl;
+
+SELECT
+    RunID,
+    StartDateTime,
+    EndDateTime,
+    PreviousWatermark,
+    NewWatermark,
+    RowsRead,
+    RowsLoaded,
+    RowsRejected,
+    RunStatus,
+    ErrorMessage
+FROM ETLRun
+ORDER BY RunID;
+```
+
+Recent successful runs should have:
+
+```text
+RunStatus = SUCCEEDED
+```
+
+The most recent successful `NewWatermark` should match the current processed ODS audit watermark.
+
+Failed runs remain in this table and provide ETL execution history.
+
+---
+
+## 26.13 Check ETL Rejects
+
+Run:
+
+```sql
+USE document_portal_etl;
+
+SELECT
+    RejectReason,
+    COUNT(*) AS RejectCount
+FROM ETLReject
+GROUP BY RejectReason
+ORDER BY RejectCount DESC;
+```
+
+Zero rejected rows is valid.
+
+If rejected rows exist, they should have a recorded and explainable rejection reason.
+
+Inspect individual rejects with:
+
+```sql
+SELECT
+    RejectID,
+    RunID,
+    SourceTable,
+    SourceRecordID,
+    RejectReason,
+    SourcePayload,
+    RejectedDateTime
+FROM ETLReject
+ORDER BY RejectID;
+```
+
+`SourcePayload` is stored as valid MySQL JSON so rejected source data remains available for diagnosis and possible reprocessing.
+
+---
+
+## 26.14 Verify ETL Row Reconciliation
+
+For successful ETL runs:
+
+```sql
+SELECT
+    RunID,
+    RowsRead,
+    RowsLoaded,
+    RowsRejected,
+    RowsLoaded + RowsRejected AS AccountedFor
+FROM ETLRun
+WHERE RunStatus = 'SUCCEEDED'
+ORDER BY RunID;
+```
+
+For event rows processed during a run, the pipeline should be able to explain the relationship among rows read, loaded, previously processed through the overlap window, and rejected.
+
+Any rejected records should be visible in `ETLReject`; records should not disappear silently.
+
+---
+
+## 26.15 Verify ODS-to-Warehouse Workflow Counts
+
+Check the operational database:
+
+```sql
+USE document_portal_upgrade_demo;
+
+SELECT COUNT(*) AS ODSWorkflowCount
+FROM Workflow;
+```
+
+Then query the warehouse:
+
+```python
+import duckdb
+
+with duckdb.connect(
+    "warehouse/data/warehouse.duckdb",
+    read_only=True
+) as con:
+    print(
+        con.execute(
+            """
+            SELECT COUNT(*) AS WarehouseWorkflowCount
+            FROM fact_workflow
+            """
+        ).fetchall()
+    )
+```
+
+Because `fact_workflow` exposes the latest analytical version of each workflow, the current warehouse workflow count should reconcile with the ODS workflow count after a successful ETL load.
+
+---
+
+## 26.16 Check Unknown Warehouse Keys
+
+Unknown key `-1` is intentional for valid missing optional relationships.
+
+For workflow facts, however, required analytical relationships should normally resolve successfully.
+
+Check:
+
+```python
+import duckdb
+
+with duckdb.connect(
+    "warehouse/data/warehouse.duckdb",
+    read_only=True
+) as con:
+    print(
+        con.execute(
+            """
+            SELECT COUNT(*)
+            FROM fact_workflow
+            WHERE OwnerUserKey = -1
+               OR DocumentKey = -1
+               OR PurposeKey = -1
+               OR StatusKey = -1
+            """
+        ).fetchall()
+    )
+```
+
+For the current seeded workflow data, the expected result should normally be:
+
+```text
+[(0,)]
+```
+
+Event facts may legitimately use `UserKey = -1` when the corresponding source event has no human actor, such as a system-generated operation.
+
+---
+
+## 26.17 Test the Incremental Intraday Load
+
+The warehouse uses `AuditLogID` as its source watermark.
+
+First record the latest successful ETL watermark:
+
+```sql
+USE document_portal_etl;
+
+SELECT
+    RunID,
+    PreviousWatermark,
+    NewWatermark
+FROM ETLRun
+WHERE RunStatus = 'SUCCEEDED'
+ORDER BY RunID DESC
+LIMIT 1;
+```
+
+Then inspect the current ODS watermark:
+
+```sql
+USE document_portal_upgrade_demo;
+
+SELECT MAX(AuditLogID) AS CurrentODSWatermark
+FROM AuditLog;
+```
+
+Perform a controlled workflow operation through the GUI, for example:
+
+```text
+review completion
+approval
+signature
+cancellation
+rejection
+```
+
+The operation should create new ODS audit activity.
+
+Verify:
+
+```sql
+SELECT MAX(AuditLogID) AS CurrentODSWatermark
+FROM AuditLog;
+```
+
+The value should now be greater than the prior ETL watermark.
+
+Run ETL again:
+
+```bash
+python -m warehouse.etl.run_etl
+```
+
+Then:
+
+```sql
+USE document_portal_etl;
+
+SELECT
+    RunID,
+    PreviousWatermark,
+    NewWatermark,
+    RowsRead,
+    RowsLoaded,
+    RowsRejected,
+    RunStatus
+FROM ETLRun
+ORDER BY RunID;
+```
+
+A successful incremental run should demonstrate:
+
+```text
+PreviousWatermark = prior successful NewWatermark
+NewWatermark      = newer ODS AuditLog watermark
+RunStatus         = SUCCEEDED
+```
+
+Only newly relevant source events should create new logical event facts.
+
+This demonstrates the required intraday incremental-load behavior.
+
+---
+
+## 26.18 Test ETL Idempotency
+
+Without making any additional application changes, run ETL again:
+
+```bash
+python -m warehouse.etl.run_etl
+```
+
+The watermark should not incorrectly advance beyond the current ODS maximum.
+
+Event facts must remain unique.
+
+Verify again:
+
+```python
+import duckdb
+
+with duckdb.connect(
+    "warehouse/data/warehouse.duckdb",
+    read_only=True
+) as con:
+    print(
+        con.execute(
+            """
+            SELECT
+                COUNT(*),
+                COUNT(DISTINCT SourceAuditLogID)
+            FROM fact_workflow_event
+            """
+        ).fetchall()
+    )
+```
+
+The two counts must remain equal.
+
+The ETL intentionally reprocesses an overlap window around the prior watermark while using loaded-source tracking and DuckDB de-duplication to prevent duplicate logical events.
+
+---
+
+## 26.19 Why ACTIVE Workflows May Be Recomputed
+
+`AuditLog` is append-only and provides a suitable watermark for new events.
+
+However, an ACTIVE workflow can become overdue merely because time passes, even when no new workflow event is written.
+
+Therefore incremental ETL runs also refresh active workflow snapshots.
+
+This allows derived fields such as:
+
+```text
+IsOverdue
+```
+
+to remain correct without requiring a new `AuditLog` row.
+
+The physical workflow fact therefore stores run-versioned workflow snapshots, while the DuckDB `fact_workflow` view exposes only the latest row for each `WorkflowID`.
+
+---
+
+## 26.20 Verify the Reporting Database
+
+Connect to MySQL:
+
+```bash
+mysql -u root -p
+```
+
+Then:
+
+```sql
+USE document_portal_reporting;
+
+SELECT COUNT(*)
+FROM rpt_quarterly_workflow_performance;
+
+SELECT COUNT(*)
+FROM rpt_monthly_workflow_status;
+
+SELECT COUNT(*)
+FROM rpt_monthly_event_volume;
+```
+
+Each reporting table should contain data after a successful warehouse load.
+
+Reporting tables are refreshed from the warehouse rather than directly from the operational application database.
+
+---
+
+## 26.21 Simulated Power BI Pull
+
+The reporting database represents the layer that Power BI or another BI tool would query.
+
+Power BI itself is not required.
+
+Run the supplied BI query script:
+
+```bash
+mysql -u root -p < warehouse/queries/001_bi_pull.sql
+```
+
+Or run the primary quarterly report manually:
+
+```sql
+USE document_portal_reporting;
+
+SELECT
+    ReportYear,
+    ReportQuarter,
+    Organization,
+    WorkflowPurpose,
+
+    WorkflowsStarted,
+    WorkflowsCompleted,
+    WorkflowsRejected,
+    WorkflowsCancelled,
+    WorkflowsExpired,
+
+    CompletionRate,
+    AverageHoursToComplete,
+    OverdueWorkflowCount,
+
+    DataAsOf
+
+FROM rpt_quarterly_workflow_performance
+
+ORDER BY
+    ReportYear,
+    ReportQuarter,
+    Organization,
+    WorkflowPurpose;
+```
+
+This report is the workflow-domain equivalent of a BI query such as quarterly revenue and profit by region.
+
+The workflow system instead reports measures such as:
+
+```text
+workflow volume
+completion count
+rejection count
+cancellation count
+expiration count
+completion rate
+average completion duration
+overdue workflow count
+```
+
+grouped by:
+
+```text
+year
+quarter
+organization
+workflow purpose
+```
+
+---
+
+## 26.22 Additional BI Reporting Queries
+
+### Monthly Workflow Status
+
+```sql
+USE document_portal_reporting;
+
+SELECT
+    ReportYear,
+    ReportMonth,
+    Organization,
+    WorkflowStatus,
+    WorkflowCount,
+    DataAsOf
+FROM rpt_monthly_workflow_status
+ORDER BY
+    ReportYear,
+    ReportMonth,
+    Organization,
+    WorkflowStatus;
+```
+
+### Monthly Workflow Event Volume
+
+```sql
+SELECT
+    ReportYear,
+    ReportMonth,
+    Organization,
+    EventType,
+    EventCount,
+    DataAsOf
+FROM rpt_monthly_event_volume
+ORDER BY
+    ReportYear,
+    ReportMonth,
+    Organization,
+    EventType;
+```
+
+`DataAsOf` identifies when the reporting data was last refreshed and allows BI consumers to determine report freshness.
+
+---
+
+## 26.23 End-to-End Warehouse Acceptance Test
+
+A complete warehouse verification should follow this sequence:
+
+```text
+1. Confirm the ODS is operational.
+
+2. Confirm:
+   document_portal_etl
+   document_portal_reporting
+   both exist.
+
+3. Run:
+   python -m warehouse.etl.run_etl
+
+4. Confirm the ETL run is SUCCEEDED.
+
+5. Confirm Parquet files were created.
+
+6. Query fact_workflow through DuckDB.
+
+7. Query fact_workflow_event through DuckDB.
+
+8. Verify:
+   COUNT(*) =
+   COUNT(DISTINCT SourceAuditLogID)
+
+9. Reconcile:
+   ODS Workflow count =
+   DuckDB fact_workflow count
+
+10. Verify reporting tables contain data.
+
+11. Run the BI reporting queries.
+
+12. Record the current watermark.
+
+13. Perform a workflow operation in the GUI.
+
+14. Confirm the ODS AuditLog watermark increases.
+
+15. Run ETL again.
+
+16. Confirm:
+    old watermark → new watermark
+
+17. Confirm the changed workflow/reporting data is refreshed.
+
+18. Run ETL again without changing the ODS.
+
+19. Confirm no duplicate event facts are introduced.
+```
+
+Passing this sequence demonstrates the complete analytical path:
+
+```text
+ODS
+ ↓
+incremental ETL
+ ↓
+validation / rejection handling
+ ↓
+Parquet columnar warehouse
+ ↓
+DuckDB dimensional analytics
+ ↓
+MySQL reporting database
+ ↓
+BI-style aggregate query
+```
+
+---
+
+## 26.24 DuckDB File-Locking Troubleshooting
+
+DuckDB uses a persistent local database file:
+
+```text
+warehouse/data/warehouse.duckdb
+```
+
+If another Python process still holds a conflicting connection, an operation may fail with an error similar to:
+
+```text
+Could not set lock on file ... warehouse.duckdb
+Conflicting lock is held ...
+```
+
+On macOS, identify the process with:
+
+```bash
+lsof warehouse/data/warehouse.duckdb
+```
+
+If the process is an obsolete Python session, close the DuckDB connection:
+
+```python
+con.close()
+```
+
+or exit that Python session.
+
+For manual queries, prefer:
+
+```python
+with duckdb.connect(
+    "warehouse/data/warehouse.duckdb",
+    read_only=True
+) as con:
+    ...
+```
+
+This ensures the connection is closed when the query finishes.
+
+Do not leave unnecessary write-capable DuckDB connections open while running the ETL process.
+
+---
+
+## 26.25 Warehouse Troubleshooting
+
+### Access denied to the ETL or reporting database
+
+If MySQL returns an error such as:
+
+```text
+Access denied ... to database 'document_portal_etl'
+```
+
+verify that the configured warehouse database user has privileges on:
+
+```text
+document_portal_etl
+document_portal_reporting
+```
+
+### SELECT denied on an ODS table
+
+If ETL returns an error such as:
+
+```text
+SELECT command denied ... for table 'AuditLog'
+```
+
+the configured ODS account does not have sufficient extraction privileges.
+
+The ETL user must be able to read the required ODS source tables.
+
+### Invalid JSON in ETLReject
+
+`ETLReject.SourcePayload` is a MySQL JSON column.
+
+Pandas missing values such as `NaN` and `NaT` must be converted to JSON `null` before inserting rejected source payloads.
+
+The ETL serializer normalizes pandas missing values before calling `json.dumps(..., allow_nan=False)`.
+
+### A failed run appears in ETLRun
+
+This is expected.
+
+Failed ETL executions remain in `ETLRun` for lineage.
+
+Only successful runs are used when determining the last valid warehouse watermark.
+
+---
+
+## 26.26 Warehouse Design Summary
+
+The implemented warehouse architecture is:
+
+```text
+Operational MySQL ODS
+        ↓
+incremental AuditLog watermark extraction
+        ↓
+Python transformation and validation
+        ↓
+ETLRun / ETLReject control metadata
+        ↓
+Parquet columnar dimensions and facts
+        ↓
+DuckDB analytical views
+        ↓
+MySQL reporting tables
+        ↓
+BI-style aggregate SQL
+```
+
+This keeps operational workflow processing isolated from historical analytical workloads while providing a reproducible path from source transaction data to BI-ready reporting.
+
+---
+
+# 27. Clean Reproduction Procedure
 
 A new evaluator should be able to reproduce the database with the following process:
 
