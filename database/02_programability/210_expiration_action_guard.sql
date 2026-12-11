@@ -1,13 +1,8 @@
 -- ============================================================
 -- File: database/02_programability/210_expiration_action_guard.sql
--- Purpose:
---   Prevent participant actions from completing after the
---   parent Workflow.ExpirationDateTime has passed.
 --
---   This is database-side defense in depth:
---   application/stored procedures remain responsible for normal
---   authorization/state validation, while this trigger guarantees
---   that no SQL path may mark an assignment COMPLETED after expiry.
+-- Prevent an assignment from transitioning to COMPLETED after
+-- its parent workflow has reached ExpirationDateTime.
 -- ============================================================
 
 DELIMITER //
@@ -18,44 +13,31 @@ CREATE TRIGGER trg_WorkflowParticipant_RejectExpiredCompletion
 BEFORE UPDATE ON WorkflowParticipant
 FOR EACH ROW
 BEGIN
-    DECLARE v_old_status_code VARCHAR(50);
     DECLARE v_new_status_code VARCHAR(50);
-    DECLARE v_expiration DATETIME;
-    DECLARE v_workflow_id BIGINT UNSIGNED;
+    DECLARE v_expiration DATETIME(6);
 
-    -- Decode old/new assignment states.
-    SELECT Code
-      INTO v_old_status_code
-      FROM ReferenceData
-     WHERE ReferenceDataID = OLD.AssignmentStatusID
-       AND DomainName = 'ASSIGNMENT_STATUS'
-     LIMIT 1;
-
+    -- Resolve the NEW participant status.
     SELECT Code
       INTO v_new_status_code
       FROM ReferenceData
      WHERE ReferenceDataID = NEW.AssignmentStatusID
-       AND DomainName = 'ASSIGNMENT_STATUS'
+       AND DomainName = 'PARTICIPANT_STATUS'
      LIMIT 1;
 
-    -- Only care about a real transition into COMPLETED.
-    IF v_new_status_code = 'COMPLETED'
-       AND NOT (NEW.AssignmentStatusID <=> OLD.AssignmentStatusID) THEN
+    -- Only intercept a genuine transition INTO COMPLETED.
+    IF NEW.AssignmentStatusID <> OLD.AssignmentStatusID
+       AND v_new_status_code = 'COMPLETED' THEN
 
-        SELECT
-            w.WorkflowID,
-            w.ExpirationDateTime
-        INTO
-            v_workflow_id,
-            v_expiration
-        FROM WorkflowStep ws
-        JOIN Workflow w
-          ON w.WorkflowID = ws.WorkflowID
-        WHERE ws.WorkflowStepID = NEW.WorkflowStepID
-        LIMIT 1;
+        SELECT w.ExpirationDateTime
+          INTO v_expiration
+          FROM WorkflowStep ws
+          JOIN Workflow w
+            ON w.WorkflowID = ws.WorkflowID
+         WHERE ws.WorkflowStepID = NEW.WorkflowStepID
+         LIMIT 1;
 
         IF v_expiration IS NOT NULL
-           AND v_expiration <= CURRENT_TIMESTAMP THEN
+           AND v_expiration <= CURRENT_TIMESTAMP(6) THEN
 
             SIGNAL SQLSTATE '45000'
                 SET MESSAGE_TEXT =
