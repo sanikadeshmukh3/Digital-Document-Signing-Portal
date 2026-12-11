@@ -343,7 +343,7 @@ BEGIN
           'trg_AuditLog_PreventDelete',
           'trg_Workflow_TerminalCascade',
           'trg_WorkflowParticipant_RejectExpiredCompletion',
-          'trg_DocumentVersion_OneCurrentInsert'
+          'trg_DocumentVersion_OneCurrentInsert',
           'trg_DocumentVersion_OneCurrentUpdate');
     IF v_count <> 12 THEN
         SIGNAL SQLSTATE '45000'
