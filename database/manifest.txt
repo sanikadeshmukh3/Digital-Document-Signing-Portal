@@ -96,6 +96,7 @@ database/02_programability/190_workflow_participant_history_triggers.sql
 database/04_seed/060_audit_history_baseline.sql
 database/03_security/090_audit_history_grants.sql
 database/02_programability/200_audit_grid_view.sql
+database/02_programability/210_expiration_action_guard.sql
 database/03_security/100_audit_grid_grants.sql
 
 # --- 5. Validation ---
