@@ -338,13 +338,16 @@ BEGIN
           'trg_Signature_PreventDelete',
           'trg_AuditLog_PreventUpdate',
           'trg_AuditLog_PreventDelete',
-          'trg_Workflow_TerminalCascade');
-    IF v_count <> 9 THEN
+          'trg_Workflow_TerminalCascade',
+          'trg_WorkflowParticipant_RejectExpiredCompletion',
+          'trg_DocumentVersion_OneCurrentInsert'
+          'trg_DocumentVersion_OneCurrentUpdate');
+    IF v_count <> 12 THEN
         SIGNAL SQLSTATE '45000'
-            SET MESSAGE_TEXT = 'Object validation failed: not all 9 required triggers are present.';
+            SET MESSAGE_TEXT = 'Object validation failed: not all 12 required triggers are present.';
     END IF;
 
-    -- ----- 21 indicator-membership triggers (schema 1.4.0) -----
+    -- ----- 23 indicator-membership triggers (schema 1.4.0) -----
     -- One BEFORE INSERT per coded table, plus BEFORE UPDATE where
     -- rows are mutable. Closes the generalized-FK domain gap.
     SELECT COUNT(*) INTO v_count
@@ -357,6 +360,8 @@ BEGIN
           'trg_Document_IndicatorCheckUpdate',
           'trg_DocumentVersion_IndicatorCheckInsert',
           'trg_DocumentVersion_IndicatorCheckUpdate',
+          'trg_DocumentVersion_OneCurrentInsert',
+          'trg_DocumentVersion_OneCurrentUpdate',
           'trg_Workflow_IndicatorCheckInsert',
           'trg_Workflow_IndicatorCheckUpdate',
           'trg_WorkflowStep_IndicatorCheckInsert',
@@ -372,9 +377,9 @@ BEGIN
           'trg_DatabaseObjectVersion_IndicatorCheckUpdate',
           'trg_WorkflowStatusTransition_IndicatorCheckInsert',
           'trg_WorkflowStatusTransition_IndicatorCheckUpdate');
-    IF v_count <> 21 THEN
+    IF v_count <> 23 THEN
         SIGNAL SQLSTATE '45000'
-            SET MESSAGE_TEXT = 'Object validation failed: not all 21 indicator-membership triggers are present.';
+            SET MESSAGE_TEXT = 'Object validation failed: not all 23 indicator-membership triggers are present.';
     END IF;
 
     -- ----- Indicator Value table shape (schema 1.4.0) -----

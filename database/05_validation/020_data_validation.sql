@@ -444,6 +444,22 @@ BEGIN
             SET MESSAGE_TEXT = 'Data validation failed: duplicate participant assignment (WorkflowStepID, UserID, AssignedActionID).';
     END IF;
 
+    -- No document may have more than one CURRENT version.
+    IF EXISTS (
+        SELECT dv.DocumentID
+        FROM DocumentVersion dv
+        JOIN ReferenceData rd
+        ON rd.ReferenceDataID = dv.CurrentVersionStatusID
+        AND rd.DomainName = 'DOCUMENT_VERSION_STATUS'
+        AND rd.Code = 'CURRENT'
+        GROUP BY dv.DocumentID
+        HAVING COUNT(*) > 1
+    ) THEN
+        SIGNAL SQLSTATE '45000'
+            SET MESSAGE_TEXT =
+                'Data validation failed: a document has more than one CURRENT version.';
+    END IF;
+
     -- ========================================================
     -- 8. Workflow-status invariants.
     -- ========================================================
