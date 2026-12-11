@@ -114,6 +114,9 @@ FROM (
     SELECT 'trg_DocumentVersion_IndicatorCheckInsert' UNION ALL
     SELECT 'trg_DocumentVersion_IndicatorCheckUpdate' UNION ALL
     SELECT 'trg_Workflow_IndicatorCheckInsert' UNION ALL
+    SELECT 'trg_DocumentVersion_OneCurrentInsert' UNION ALL
+    SELECT 'trg_DocumentVersion_OneCurrentUpdate' UNION ALL
+    SELECT 'trg_WorkflowParticipant_RejectExpiredCompletion' UNION ALL
     SELECT 'trg_Workflow_IndicatorCheckUpdate' UNION ALL
     SELECT 'trg_WorkflowStep_IndicatorCheckInsert' UNION ALL
     SELECT 'trg_WorkflowStep_IndicatorCheckUpdate' UNION ALL
@@ -325,7 +328,7 @@ BEGIN
             SET MESSAGE_TEXT = 'Object validation failed: not all 11 required procedures are present.';
     END IF;
 
-    -- ----- 8 triggers -----
+    -- ----- 12 triggers -----
     SELECT COUNT(*) INTO v_count
     FROM information_schema.TRIGGERS
     WHERE TRIGGER_SCHEMA = DATABASE()
