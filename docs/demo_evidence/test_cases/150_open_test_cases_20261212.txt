@@ -1,0 +1,143 @@
+Open test cases (Testing Plan items previously marked *)
+Run: 2026-12-12 on a fresh build of the working tree (schema 1.7.0 incl. migration 054)
+
+=== database/06_demo_tests/150_open_test_cases.sql ===
++-------------------+------------+---------------+---------------+
+| DocumentVersionID | DocumentID | VersionNumber | VersionStatus |
++-------------------+------------+---------------+---------------+
+|                 7 |          5 |             1 | CURRENT       |
++-------------------+------------+---------------+---------------+
++------------+
+| WorkflowID |
++------------+
+|          6 |
++------------+
++-------------------+------------+---------------+---------------+
+| DocumentVersionID | DocumentID | VersionNumber | VersionStatus |
++-------------------+------------+---------------+---------------+
+|                 8 |          6 |             1 | CURRENT       |
++-------------------+------------+---------------+---------------+
++-------------------+------------+---------------+---------------+
+| DocumentVersionID | DocumentID | VersionNumber | VersionStatus |
++-------------------+------------+---------------+---------------+
+|                 9 |          7 |             1 | CURRENT       |
++-------------------+------------+---------------+---------------+
++------------+
+| WorkflowID |
++------------+
+|          8 |
++------------+
++-------------------+------------+---------------+---------------+
+| DocumentVersionID | DocumentID | VersionNumber | VersionStatus |
++-------------------+------------+---------------+---------------+
+|                10 |          8 |             1 | CURRENT       |
++-------------------+------------+---------------+---------------+
++-------------------+------------+---------------+---------------+
+| DocumentVersionID | DocumentID | VersionNumber | VersionStatus |
++-------------------+------------+---------------+---------------+
+|                12 |          9 |             1 | CURRENT       |
++-------------------+------------+---------------+---------------+
++------------+
+| WorkflowID |
++------------+
+|          9 |
++------------+
++-------------------+------------+---------------+---------------+
+| DocumentVersionID | DocumentID | VersionNumber | VersionStatus |
++-------------------+------------+---------------+---------------+
+|                13 |         10 |             1 | CURRENT       |
++-------------------+------------+---------------+---------------+
++------------+
+| WorkflowID |
++------------+
+|         10 |
++------------+
++-----------------------+--------------------------+----------------+
+| ConcurrencyWorkflowID | ConcurrencyParticipantID | ApproverUserID |
++-----------------------+--------------------------+----------------+
+|                    10 |                       22 |              4 |
++-----------------------+--------------------------+----------------+
++----+------------------+-------------------------------------------------------------------------+--------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+| #  | TestID           | Test                                                                    | Result | Detail                                                                                                                                                                                                                     |
++----+------------------+-------------------------------------------------------------------------+--------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
+|  1 | TC-FR04-P01      | Insert a valid user (names, email, affiliation, ACTIVE status)          | PASS   | Accepted.                                                                                                                                                                                                                  |
+|  2 | TC-FR04-P01      | Verification: user row stored with ACTIVE status                        | PASS   | UserID 11 found, AccountStatus ACTIVE                                                                                                                                                                                      |
+|  3 | TC-FR04-N01      | Blank first name                                                        | PASS   | Rejected: Check constraint 'chk_User_FirstName_NotBlank' is violated.                                                                                                                                                      |
+|  4 | TC-FR04-N01      | NULL last name                                                          | PASS   | Rejected: Column 'LastName' cannot be null                                                                                                                                                                                 |
+|  5 | TC-FR04-N01      | Duplicate email (already used by Olivia)                                | PASS   | Rejected: Duplicate entry 'olivia.brooks@initech.example' for key 'User.uq_User_Email'                                                                                                                                     |
+|  6 | TC-FR04-N01      | Account status from the wrong domain (DOCUMENT_STATUS.ACTIVE)           | PASS   | Rejected: Indicator violation: User.AccountStatusID must be ACCOUNT_STATUS; ID 4 is DOCUMENT_STATUS.ACTIVE                                                                                                                 |
+|  7 | TC-FR04-N01      | Account status that does not exist                                      | PASS   | Rejected: Unknown value: User.AccountStatusID ReferenceDataID 999999999 does not exist.                                                                                                                                    |
+|  8 | TC-FR04-N01      | Verification: no invalid user was stored                                | PASS   | User rows before=11 after=11                                                                                                                                                                                               |
+|  9 | TC-FR05-P01      | Assign the Reviewer role to the new user                                | PASS   | Accepted.                                                                                                                                                                                                                  |
+| 10 | TC-FR05-P01      | Assign a second role (Signer) to the same user                          | PASS   | Accepted.                                                                                                                                                                                                                  |
+| 11 | TC-FR05-P01      | Verification: user holds exactly 2 roles                                | PASS   | Reviewer,Signer                                                                                                                                                                                                            |
+| 12 | TC-FR05-N01      | Assign the same role twice                                              | PASS   | Rejected: Duplicate entry '11-2' for key 'UserRole.PRIMARY'                                                                                                                                                                |
+| 13 | TC-FR05-N01      | Assign a role that does not exist                                       | PASS   | Rejected: Cannot add or update a child row: a foreign key constraint fails (`p11_gap`.`UserRole`, CONSTRAINT `fk_UserRole_Role` FOREIGN KEY (`RoleID`) REFERENCES `Role` (`RoleID`) ON DELETE RESTRICT ON UPDATE RESTRICT) |
+| 14 | TC-FR05-N01      | Verification: still exactly one Reviewer association                    | PASS   | UserRole count for (user, Reviewer) = 1                                                                                                                                                                                    |
+| 15 | TC-PAR-P01       | Setup: both sequence-1 steps start ACTIVE, sequence 2 PENDING           | PASS   | WorkflowID 6: REVIEW and APPROVAL share SequenceNumber 1                                                                                                                                                                   |
+| 16 | TC-PAR-P01       | After step A only: B still ACTIVE, sequence 2 not activated early       | PASS   | REVIEW=COMPLETED, APPROVAL=ACTIVE, SIGNATURE=PENDING, signer assignment=PENDING, workflow=ACTIVE                                                                                                                           |
+| 17 | TC-PAR-P02       | After both parallel steps: sequence 2 becomes ACTIVE                    | PASS   | REVIEW=COMPLETED, APPROVAL=COMPLETED, SIGNATURE=ACTIVE, signer assignment=ACTIVE, workflow=ACTIVE                                                                                                                          |
+| 18 | TC-SEQ-BOUND-01  | Direct INSERT of a WorkflowStep with SequenceNumber 0                   | PASS   | Rejected: Check constraint 'chk_WorkflowStep_SequenceNumber' is violated.                                                                                                                                                  |
+| 19 | TC-SEQ-BOUND-01  | sp_initiate_workflow with a step at SequenceNumber 0                    | PASS   | Rejected: SequenceNumber must be greater than zero.                                                                                                                                                                        |
+| 20 | TC-SEQ-BOUND-01  | Verification: no step with SequenceNumber <= 0 exists                   | PASS   | WorkflowStep rows before=15 after=15; no workflow created for the test document                                                                                                                                            |
+| 21 | TC-DATE-BOUND-01 | Step DueDateTime equal to ActivationDateTime (lower boundary)           | PASS   | Accepted.                                                                                                                                                                                                                  |
+| 22 | TC-DATE-BOUND-01 | Verification: boundary value stored                                     | PASS   | Activation=2026-12-12 16:28:49 Due=2026-12-12 16:28:49                                                                                                                                                                     |
+| 23 | TC-DATE-BOUND-01 | Workflow ExpirationDateTime equal to StartDateTime (lower boundary)     | PASS   | Accepted.                                                                                                                                                                                                                  |
+| 24 | TC-DATE-N01      | Step DueDateTime 1 second before ActivationDateTime                     | PASS   | Rejected: Check constraint 'chk_WorkflowStep_DueDate' is violated.                                                                                                                                                         |
+| 25 | TC-DATE-N01      | Participant DueDateTime 1 day before ActivationDateTime                 | PASS   | Rejected: Check constraint 'chk_WorkflowParticipant_DueDate' is violated.                                                                                                                                                  |
+| 26 | TC-DATE-N01      | Workflow ExpirationDateTime 1 day before StartDateTime                  | PASS   | Rejected: Check constraint 'chk_Workflow_Expiration' is violated.                                                                                                                                                          |
+| 27 | TC-DATE-N01      | Verification: no invalid date is stored anywhere                        | PASS   | Rows violating the date rules: 0                                                                                                                                                                                           |
+| 28 | TC-FR02-N02      | Setup: version 1 is CURRENT                                             | PASS   | DocumentID 8 version 1 = CURRENT                                                                                                                                                                                           |
+| 29 | TC-FR02-N02      | INSERT a second version already marked CURRENT                          | PASS   | Rejected: Document already has a CURRENT version.                                                                                                                                                                          |
+| 30 | TC-FR02-N02      | Setup: INSERT version 2 as DRAFT                                        | PASS   | Accepted.                                                                                                                                                                                                                  |
+| 31 | TC-FR02-N02      | UPDATE the DRAFT version 2 to CURRENT while version 1 is CURRENT        | PASS   | Rejected: Document already has a CURRENT version.                                                                                                                                                                          |
+| 32 | TC-FR02-N02      | Verification: exactly one CURRENT version for the document              | PASS   | v1=CURRENT,v2=DRAFT                                                                                                                                                                                                        |
+| 33 | TC-FR02-N02      | Verification: no document in the database has two CURRENT versions      | PASS   | Documents with more than one CURRENT version: 0                                                                                                                                                                            |
+| 34 | TC-FR16-N02      | Setup: workflow still ACTIVE but past its ExpirationDateTime            | PASS   | WorkflowID 9 status=ACTIVE expired at 2026-12-12 15:28:49                                                                                                                                                                  |
+| 35 | TC-FR16-N02      | Assigned reviewer completes review after expiration                     | PASS   | Rejected: Workflow has expired; participant action cannot be completed.                                                                                                                                                    |
+| 36 | TC-FR16-N02      | Verification: assignment still ACTIVE, no completion time, no audit row | PASS   | assignment=ACTIVE, CompletionDateTime=NULL, AuditLog rows before=16 after=16                                                                                                                                               |
+| 37 | TC-FR16-N02      | Verification: workflow not yet EXPIRED (guard works without the sweep)  | PASS   | Workflow status = ACTIVE                                                                                                                                                                                                   |
++----+------------------+-------------------------------------------------------------------------+--------+----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------+
++------------------+--------+--------+------------+
+| TestID           | Passed | Failed | TestResult |
++------------------+--------+--------+------------+
+| TC-FR04-P01      |      2 |      0 | PASS       |
+| TC-FR04-N01      |      6 |      0 | PASS       |
+| TC-FR05-P01      |      3 |      0 | PASS       |
+| TC-FR05-N01      |      3 |      0 | PASS       |
+| TC-PAR-P01       |      2 |      0 | PASS       |
+| TC-PAR-P02       |      1 |      0 | PASS       |
+| TC-SEQ-BOUND-01  |      3 |      0 | PASS       |
+| TC-DATE-BOUND-01 |      3 |      0 | PASS       |
+| TC-DATE-N01      |      4 |      0 | PASS       |
+| TC-FR02-N02      |      6 |      0 | PASS       |
+| TC-FR16-N02      |      4 |      0 | PASS       |
++------------------+--------+--------+------------+
++--------+--------+----------------------------+
+| Passed | Failed | Summary                    |
++--------+--------+----------------------------+
+|     37 |      0 | ALL OPEN TEST CASES PASSED |
++--------+--------+----------------------------+
+
+=== database/06_demo_tests/150_concurrency_test.sh (TC-CONC-01) ===
+Participant 22, approver 4
+Before: assignment=ACTIVE, decisions=0
+Session A exit=1 ERROR 1644 (45000) at line 1: Approval action is not currently active.
+Session B exit=0 
++------------+-----------------------+-----------------+---------------------+-----------+-----------------+
+| ApprovalID | WorkflowParticipantID | DecisionValueID | DecisionDateTime    | Comments  | RejectionReason |
++------------+-----------------------+-----------------+---------------------+-----------+-----------------+
+|          4 |                    22 |              40 | 2026-12-12 16:28:52 | session B | NULL            |
++------------+-----------------------+-----------------+---------------------+-----------+-----------------+
++------------------+---------------------+
+| AssignmentStatus | CompletionDateTime  |
++------------------+---------------------+
+| COMPLETED        | 2026-12-12 16:28:52 |
++------------------+---------------------+
++----------------+------------+
+| SequenceNumber | StepStatus |
++----------------+------------+
+|              1 | COMPLETED  |
+|              2 | ACTIVE     |
++----------------+------------+
+TC-CONC-01 PASS: 1 of 2 concurrent sessions succeeded; ApprovalDecision rows=1; assignment=COMPLETED
