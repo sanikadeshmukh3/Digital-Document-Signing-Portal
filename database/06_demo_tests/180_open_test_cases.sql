@@ -1,5 +1,5 @@
 -- ============================================================================
--- File: database/06_demo_tests/150_open_test_cases.sql
+-- File: database/06_demo_tests/180_open_test_cases.sql
 --
 -- Purpose:
 --   Execute the test cases that were marked * in the Testing Plan
@@ -15,7 +15,7 @@
 --     TC-FR16-N02         Completion rejected once ExpirationDateTime passed
 --
 --   TC-CONC-01 needs two real sessions, so it is run by
---   150_concurrency_test.sh. This script only prepares its workflow.
+--   180_concurrency_test.sh. This script only prepares its workflow.
 --
 -- Each check prints PASS or FAIL and a scoreboard at the end.
 -- Rejection tests run inside a transaction that is rolled back.
@@ -373,7 +373,7 @@ CALL sp__gap_check('TC-FR16-N02', 'Verification: workflow not yet EXPIRED (guard
 
 
 -- ============================================================================
--- TC-CONC-01 setup (the race itself is run by 150_concurrency_test.sh)
+-- TC-CONC-01 setup (the race itself is run by 180_concurrency_test.sh)
 --   Sequence 1: APPROVAL (Daniel). Sequence 2: SIGNATURE (Sofia).
 -- ============================================================================
 CALL sp__gap_new_doc('GAP-DEMO Concurrency', @conc_doc, @conc_ver);

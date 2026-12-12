@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # TC-CONC-01: two sessions try to complete the same approval at the same time.
-# Run after 150_open_test_cases.sql, which creates the workflow it uses.
-# Usage: bash database/06_demo_tests/150_concurrency_test.sh <database>
+# Run after 180_open_test_cases.sql, which creates the workflow it uses.
+# Usage: bash database/06_demo_tests/180_concurrency_test.sh <database>
 #   (needs MYSQL_PWD, DB_HOST, DB_PORT and DB_ADMIN_USER, e.g. from build/.env)
 DB=$1
 M() { mysql -h"$DB_HOST" -P"$DB_PORT" -u"$DB_ADMIN_USER" "$DB" "$@"; }

@@ -1,7 +1,7 @@
 Open test cases (Testing Plan items previously marked *)
 Run: 2026-12-12 on a fresh build of the working tree (schema 1.7.0 incl. migration 054)
 
-=== database/06_demo_tests/150_open_test_cases.sql ===
+=== database/06_demo_tests/180_open_test_cases.sql ===
 +-------------------+------------+---------------+---------------+
 | DocumentVersionID | DocumentID | VersionNumber | VersionStatus |
 +-------------------+------------+---------------+---------------+
@@ -119,7 +119,7 @@ Run: 2026-12-12 on a fresh build of the working tree (schema 1.7.0 incl. migrati
 |     37 |      0 | ALL OPEN TEST CASES PASSED |
 +--------+--------+----------------------------+
 
-=== database/06_demo_tests/150_concurrency_test.sh (TC-CONC-01) ===
+=== database/06_demo_tests/180_concurrency_test.sh (TC-CONC-01) ===
 Participant 22, approver 4
 Before: assignment=ACTIVE, decisions=0
 Session A exit=1 ERROR 1644 (45000) at line 1: Approval action is not currently active.
