@@ -96,9 +96,14 @@ database/02_programability/190_workflow_participant_history_triggers.sql
 database/04_seed/060_audit_history_baseline.sql
 database/03_security/090_audit_history_grants.sql
 database/02_programability/200_audit_grid_view.sql
+database/03_security/100_audit_grid_grants.sql
+
+# Schema 1.7.0 - Integrity guards and expiration audit fix
+# New migrations are appended here. A script's migration number is
+# its position in this list, so inserting above would renumber it
 database/02_programability/210_expiration_action_guard.sql
 database/02_programability/220_document_version_current_guard.sql
-database/03_security/100_audit_grid_grants.sql
+database/02_programability/230_expire_workflows_single_audit.sql
 
 # --- 5. Validation ---
 database/05_validation/010_object_validation.sql
