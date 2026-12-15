@@ -24,7 +24,7 @@ ODS_HOST = os.getenv("ODS_DB_HOST", "127.0.0.1")
 ODS_PORT = int(os.getenv("ODS_DB_PORT", "3306"))
 ODS_USER = os.getenv("ODS_DB_USER", "root")
 ODS_PASSWORD = os.getenv("ODS_DB_PASSWORD", "")
-ODS_DB = os.getenv("ODS_DB_NAME", "document_portal_final_demo")
+ODS_DB = os.getenv("ODS_DB_NAME", "document_portal_final_scale")
 
 WAREHOUSE_HOST = os.getenv("WAREHOUSE_DB_HOST", "127.0.0.1")
 WAREHOUSE_PORT = int(os.getenv("WAREHOUSE_DB_PORT", "3306"))
