@@ -1,452 +1,344 @@
 # Digital Document Workflow and E-Signing Portal
 
-A database-backed document workflow and electronic-signing portal built for a database systems final project.
+A full-stack database project for managing document versions, review/approval/signature workflows, participant assignments, lifecycle transitions, authorization rules, temporal audit history, operational dashboards, and analytical reporting.
 
-The system manages document versions, workflow routing, participant assignments, reviews, approvals, simulated electronic signatures, audit history, operational dashboards, and analytical reporting.
+The project uses:
 
-The project includes:
+- **MySQL** as the operational database (ODS)
+- **FastAPI** as the application-service layer
+- **React / Vite** as the demonstration GUI
+- **Parquet** as the compressed columnar analytical landing layer
+- **DuckDB** as the analytical warehouse/query engine
+- A separate **MySQL reporting database** for BI-ready aggregate tables
 
-- a normalized MySQL operational data store (ODS)
-- database-owned workflow and integrity rules
-- a FastAPI application service
-- a React/Vite operational GUI
-- cursor-paged workflow and audit grids
-- metadata-driven fields and indicator values
-- temporal audit history
-- a separate analytical warehouse and reporting pipeline
-- reproducible tagged database builds
-- realistic scale-test data
+The project intentionally models electronic signatures as internal business events tied to an exact immutable document version. Production identity infrastructure, external e-signature providers, and claims of legal enforceability are outside project scope.
 
 ---
 
-## Final Release
+# 1. Final Release
 
-### Validated database release
+Repository:
 
-The final database implementation was successfully reproduced and validated from:
+`sanikadeshmukh3/Digital-Document-Signing-Portal`
 
-```text
-v1.8.1
-```
-
-Final clean demonstration database:
-
-```text
-document_portal_final_demo
-```
-
-This release was built from the exact Git tag, passed the complete database build and validation process, and was then populated once with the final scale dataset.
-
-### Final submission tag
-
-`v1.8.1` should remain immutable because it identifies the exact database release used for final validation.
-
-After the final FRD, TDD, ERDs, testing documentation, and traceability matrix are committed, the complete project submission should be tagged:
+Final release tag:
 
 ```text
 v1.9.0
 ```
 
-Do not move or overwrite either release tag after it has been pushed.
+Final global database schema version:
+
+```text
+1.8.0
+```
+
+The Git release tag and schema version intentionally version different things:
+
+- `v1.9.0` identifies the complete repository/project release.
+- `1.8.0` identifies the current database schema generation.
+- `SchemaMigration` records individual applied database migrations.
+- `DatabaseObjectVersion` records version stamps for selected database objects.
+
+The build resolves the requested Git tag to an exact commit SHA and records the release/build identity in `DatabaseBuild`.
 
 ---
 
-## Project Architecture
+# 2. Final Demonstration Baseline
 
-The project is divided into operational and analytical layers.
-
-### Part 1 — Operational System
+The final scaled demonstration baseline uses:
 
 ```text
-React / Vite GUI
-        |
-        | HTTP / JSON
-        v
-FastAPI Application Service
-        |
-        | parameterized queries
-        | stored procedures
-        v
-MySQL Operational Database
+1,000 generated scale workflow bundles
 ```
 
-The GUI never accesses the database directly.
+The scale fixture is loaded on top of the curated sample data and is designed to exercise:
 
-The application service is responsible for:
+- cursor/keyset pagination
+- dashboard aggregation
+- dynamic filtering
+- workflow drill-down
+- temporal audit volume
+- workflow lifecycle/status distribution
+- multiple organizations
+- multiple workflow purposes
+- completed, active, rejected, cancelled, and expired outcomes
+- incremental ETL
+- warehouse/reporting aggregation
 
-- API request validation
-- parameterized database access
-- translating database business-rule failures into HTTP responses
-- server-side filtering
-- bounded page sizes
-- keyset/cursor pagination
-- workflow and audit retrieval
-- metadata-driven form support
+The scale generator spreads workflows over approximately two years and uses five fictional organizations:
 
-The MySQL database remains the authoritative layer for workflow state, authorization rules, lifecycle enforcement, referential integrity, audit capture, and transactional behavior.
+- Initech
+- Acme Corporation
+- Globex
+- Northwind Traders
+- Contoso
 
-### Part 2 — Analytics and Reporting
+It also uses all supported workflow purposes:
+
+- `FULL_REVIEW_APPROVAL_SIGNATURE`
+- `REVIEW`
+- `APPROVAL`
+- `SIGNATURE`
+
+and a fixed random seed / anchor date so the fixture can be reproduced.
+
+> The generator creates **1,000 scale workflows**. The total number of rows in `Workflow` may also include the curated hand-written sample workflows. Use `SELECT COUNT(*) FROM Workflow;` to report the exact total physical workflow count in a particular rebuilt database.
+
+Recommended final scaled ODS name:
 
 ```text
-MySQL ODS
-   |
-   | incremental extraction
-   v
-Parquet / ZSTD columnar files
-   |
-   v
-DuckDB Analytical Warehouse
-   |
-   | aggregate refresh
-   v
-Separate MySQL Reporting Database
-   |
-   v
-BI-style reporting queries
+document_portal_final_scale
 ```
 
-Operational and analytical workloads are intentionally separated.
+The older smaller demonstration database can be retained as a fallback:
 
-The warehouse/reporting pipeline supports:
-
-- incremental extraction using watermarks
-- overlap-safe incremental loads
-- ETL load auditing
-- rejected-row handling
-- surrogate dimension keys
-- unknown dimension members
-- analytical fact/dimension structures
-- partitioned event data
-- aggregate reporting
-- reporting `DataAsOf` metadata
-- rerun/idempotency checks
-- source-to-reporting reconciliation
+```text
+document_portal_final_demo
+```
 
 ---
 
-## Core Business Model
+# 3. Project Scope
 
-The primary operational entities are:
+The implementation supports:
 
-```text
-User
-Role
-UserRole
+- users, business roles, and role assignments
+- document ownership and classifications
+- document version history
+- at-most-one `CURRENT` DocumentVersion per Document
+- document-version locking
+- sequential and parallel workflow steps
+- participant assignment
+- review and acknowledgement completion
+- approval / rejection decisions
+- simulated electronic-signature actions
+- workflow initiation, progression, completion, rejection, cancellation, and expiration
+- role-, assignment-, state-, and persona-based authorization checks
+- controlled `ReferenceData` / Indicator Value domains
+- action-time expiration enforcement
+- transaction rollback and concurrency-safe workflow actions
+- append-only immutable approval/signature/audit evidence
+- temporal history for mutable business entities
+- attribute-level audit-grid reconstruction
+- record timelines and as-of snapshots
+- operational dashboard metrics and drill-down
+- server-side dynamic filtering
+- server-side cursor/keyset pagination
+- FastAPI application service
+- React/Vite demonstration GUI
+- scaled synthetic workflow data
+- Parquet analytical extraction
+- DuckDB fact/dimension analytical model
+- incremental watermark ETL
+- overlap-safe / idempotent loading
+- ETL reject handling
+- separate MySQL reporting database
+- BI-style reporting aggregates
+- `DataAsOf` reporting freshness
+- ODS-to-reporting reconciliation
+- reproducible tagged database builds
+- schema migration/version tracking
 
-Document
-DocumentVersion
+---
 
-Workflow
-WorkflowStep
-WorkflowParticipant
+# 4. Main Operational Entities
 
-ApprovalDecision
-Signature
+Core operational tables include:
 
-ReferenceData
-AuditLog
-```
+- `User`
+- `Role`
+- `UserRole`
+- `Document`
+- `DocumentVersion`
+- `Workflow`
+- `WorkflowStep`
+- `WorkflowParticipant`
+- `ApprovalDecision`
+- `Signature`
+- `ReferenceData`
+- `AuditLog`
 
-### Document versions
+Additional implementation/support structures include:
 
-`DocumentVersion` is modeled as a weak entity of `Document`.
+- temporal history tables for core mutable entities
+- `DatabaseBuild`
+- `SchemaMigration`
+- `DatabaseObjectVersion`
+- ETL metadata / watermark / reject / deduplication tables
+- reporting aggregate tables
 
-Its business identity is:
+## DocumentVersion as a Weak Entity
+
+`DocumentVersion` belongs to a parent `Document`.
+
+Its business identity is represented by:
 
 ```text
 (DocumentID, VersionNumber)
 ```
 
-A separate `DocumentVersionID` is retained as a technical identifier for references from workflows and signatures.
+A separate `DocumentVersionID` is retained as a technical identifier for foreign-key references.
 
-The database guarantees that a document cannot have more than one `CURRENT` version.
-
-That rule is enforced both through the controlled document-version procedure and database triggers, so direct SQL cannot create a conflicting current version.
-
-When a workflow begins, its document version is locked and remains the exact version associated with later approval and signature actions.
+The database additionally enforces that at most one version of a given document may have `CURRENT` status at any time. This invariant is enforced through controlled procedures and direct-DML guard triggers.
 
 ---
 
-## Workflow Capabilities
-
-The system supports:
-
-- review
-- acknowledgement
-- approval
-- signature
-- sequential workflow steps
-- parallel workflow groups
-- required and optional assignments
-- assignment-specific roles
-- active-work validation
-- predecessor validation
-- workflow cancellation
-- workflow rejection
-- workflow expiration
-- successful workflow completion
-
-Workflow behavior is enforced primarily through stored procedures, functions, triggers, constraints, and transactions rather than being trusted to the GUI.
-
-Important protections include:
-
-- only eligible assigned users may complete participant actions
-- required predecessor work must finish before later work activates
-- finalized decisions and signatures are append-only
-- active workflows remain tied to their locked document version
-- terminal workflows cannot accept ordinary participant completion
-- an expired workflow cannot accept a participant completion even before the scheduled expiration sweep runs
-- cancellation, rejection, and expiration preserve historical completed work
-- invalid actions fail without leaving partial state
-
----
-
-## Electronic Signatures
-
-The project records simulated internal electronic-signature events.
-
-Each signature is associated with:
-
-- the workflow participant
-- the exact `DocumentVersionID`
-- signing date/time
-- signature status
-- signature method
-- signature reference
-
-Cryptographic signatures, certificate authorities, PKI validation, notarization, legal identity proofing, and external products such as DocuSign or Adobe Sign are intentionally outside the scope of this project.
-
-A cryptographic signature hash is therefore not required for the current implementation.
-
----
-
-## Indicator Values and Metadata-Driven UI
-
-Controlled business codes are stored in `ReferenceData`.
-
-Examples include:
-
-- workflow status
-- step status
-- participant status
-- assigned action
-- approval decision
-- signature status
-- document status
-- document classification
-- workflow purpose
-
-Database validation functions and triggers ensure that a foreign key referencing `ReferenceData` belongs to the correct logical indicator domain.
-
-This prevents a valid ID from the wrong domain from being accepted.
-
-The application also exposes metadata-driven screen and field definitions so that form fields, dropdown values, and validation behavior can be driven by database metadata rather than duplicated as hard-coded frontend lists.
-
----
-
-## Operational Dashboard and Workflow Grid
-
-The GUI provides an operational dashboard with drill-down into the workflow grid.
-
-Dashboard selections carry filter context into the underlying workflow query.
-
-The workflow grid supports:
-
-- status filtering
-- purpose filtering
-- document-title filtering
-- owner filtering
-- date filtering
-- cursor-based paging
-- configurable rows per page
-- Previous / Next navigation
-- workflow detail drill-down
-
-The backend caps the number of rows returned per request.
-
-The grid uses keyset/cursor pagination rather than loading the complete workflow table into the browser.
-
----
-
-## Temporal Audit Trail
-
-The project implements a full temporal audit trail for the core mutable entities:
+# 5. High-Level Architecture
 
 ```text
-Document
-DocumentVersion
-Workflow
-WorkflowStep
-WorkflowParticipant
+                         OPERATIONAL PATH
+
+React / Vite GUI
+       |
+       v
+FastAPI application service
+       |
+       v
+MySQL Operational Database (ODS)
+       |
+       +---- constraints / procedures / triggers
+       +---- ReferenceData / Indicator Value enforcement
+       +---- temporal history + AuditLog
+       +---- cursor/keyset paged operational views
+
+
+                         ANALYTICAL PATH
+
+MySQL ODS
+   |
+   | incremental/full extraction
+   v
+Compressed Parquet
+   |
+   v
+DuckDB analytical warehouse
+   |
+   | fact/dimension models + aggregate queries
+   v
+MySQL reporting database
+   |
+   v
+BI-style consumers / Power BI-style queries
 ```
 
-Each core table has a matching history table:
+The ODS is optimized for transactional integrity and current operational behavior.
+
+The analytical/reporting path is intentionally separate so historical scans and management reporting do not depend directly on the normalized transactional schema.
+
+---
+
+# 6. Repository Structure
+
+The repository includes the following major areas:
 
 ```text
-DocumentHistory
-DocumentVersionHistory
-WorkflowHistory
-WorkflowStepHistory
-WorkflowParticipantHistory
+Digital-Document-Signing-Portal/
+│
+├── README.md
+├── requirements.txt
+│
+├── build/
+│   ├── build_database.py
+│   ├── build_database.sh
+│   ├── config.example.env
+│   └── modules/
+│
+├── database/
+│   ├── 00_create_database.sql
+│   ├── schema_version.txt
+│   ├── manifest.txt
+│   │
+│   ├── 01_schema/
+│   ├── 02_programability/
+│   ├── 03_security/
+│   ├── 04_seed/
+│   │   └── scale/
+│   │       └── generate_scale_data.py
+│   ├── 05_validation/
+│   └── 06_demo_tests/
+│
+├── app / API source
+├── frontend / React-Vite source
+│
+├── warehouse/
+│   ├── ETL source
+│   ├── .env
+│   └── data/
+│       ├── warehouse.duckdb
+│       ├── dimension parquet files
+│       ├── fact_workflow/
+│       └── fact_workflow_event/
+│
+└── docs/
+    ├── Functional Requirements Document
+    ├── Technical Design Document
+    ├── ERD
+    └── demo evidence / supporting documentation
 ```
 
-Each history version stores:
-
-- all source-record values
-- `ValidFrom`
-- `ValidTo`
-- change type
-- portal actor where available
-- database login
-
-History rows are captured automatically by database triggers.
-
-The history tables are append-only.
-
-### Audit grid
-
-`vw_AuditGrid` combines the temporal history tables into one denormalized audit source.
-
-One audit-grid row represents one important attribute change and includes:
-
-- event time
-- entity
-- record ID
-- workflow/document context
-- attribute
-- old value
-- new value
-- change type
-- actor
-
-The GUI provides an Audit Trail screen with:
-
-- table/entity filter
-- record ID filter
-- workflow filter
-- user filter
-- date range filtering
-- configurable rows per page
-- cursor-based Previous / Next paging
-- record timeline
-- as-of record snapshot
-
-The final scaled demonstration database contains thousands of audit-grid rows, allowing the audit screen and paging behavior to be demonstrated at realistic volume.
+> The repository currently uses the directory name `02_programability`; references in the manifest/build should remain consistent with that physical path.
 
 ---
 
-## Transaction and Integrity Controls
+# 7. Prerequisites
 
-The database uses explicit transactions and exception handlers for multi-record business operations.
+Required tools include:
 
-Examples include:
+- Git
+- Python 3
+- MySQL Server
+- MySQL command-line client
+- Bash-compatible shell
+- Node.js / npm for the GUI
+- Python packages listed by the project / warehouse environments
 
-- workflow initiation
-- review/acknowledgement completion
-- approval decisions
-- signatures
-- workflow cancellation
-- document-version creation
-- workflow expiration
+Verify common tools:
 
-A database error during one of these operations causes the entire business transaction to roll back.
-
-Dedicated rollback testing verifies that a forced downstream failure during approval processing leaves no partial:
-
-- approval decision
-- participant completion
-- workflow transition
-- audit event
-- temporal history change
-
-The database also enforces:
-
-- primary and foreign keys
-- composite business keys
-- unique assignment/action records
-- one approval decision per assignment
-- one signature per assignment
-- role/assignment consistency
-- reference-data domain correctness
-- finalized-row immutability
-- document-version locking
-- one-current-version-per-document
-- workflow lifecycle rules
-
----
-
-## Security and Entitlements
-
-The project includes MySQL roles for:
-
-```text
-document_portal_app
-document_portal_reporter
-document_portal_auditor
-document_portal_admin
+```bash
+git --version
+python3 --version
+mysql --version
+node --version
+npm --version
 ```
 
-Application behavior also enforces business entitlements such as:
-
-- document ownership
-- participant identity
-- required participant role
-- workflow state
-- workflow-step state
-- participant-assignment state
-- predecessor completion
-
-Authentication itself is simulated for the course project. The application uses a selected user ID to represent the current portal actor.
-
-Production authentication, SSO, and external identity providers are outside scope.
-
 ---
 
-## Database Build
+# 8. Python Environment
 
-The database is built from an exact Git release tag rather than from a changing branch.
-
-The build process:
-
-1. retrieves the repository
-2. fetches the requested Git tag
-3. checks out that exact release
-4. resolves and records the commit SHA
-5. validates `database/manifest.txt`
-6. executes SQL scripts in dependency order
-7. loads reference and sample data
-8. runs object validation
-9. runs data validation
-10. runs smoke tests
-11. records the final build result
-
-`database/manifest.txt` is the authoritative execution order.
-
-Demo/failure scripts are intentionally excluded from the normal manifest because they modify database state.
-
----
-
-## Prerequisites
-
-Required software:
-
-```text
-Git
-Python 3
-MySQL 8.x
-MySQL command-line client
-Bash-compatible shell
-```
-
-Create a Python environment:
+Create and activate a virtual environment:
 
 ```bash
 python3 -m venv .venv
 source .venv/bin/activate
+```
+
+Install project dependencies:
+
+```bash
 python -m pip install -r requirements.txt
 ```
 
-Create local database configuration:
+Do not commit local secrets or environments such as:
+
+```text
+build/.env
+warehouse/.env
+.venv/
+.build-work/
+warehouse/data/
+*.log
+__pycache__/
+*.pyc
+.DS_Store
+```
+
+---
+
+# 9. Build Configuration
+
+Copy the example build configuration:
 
 ```bash
 cp build/config.example.env build/.env
@@ -459,261 +351,1029 @@ DB_HOST=127.0.0.1
 DB_PORT=3306
 
 DB_ADMIN_USER=root
-DB_ADMIN_PASSWORD=<local password>
+DB_ADMIN_PASSWORD=replace_with_local_secret
 
 ALLOW_DATABASE_RECREATE=NO
 WORK_ROOT=.build-work
 ```
 
-Real credentials must never be committed.
-
----
-
-## Reproducing the Validated Database Release
-
-The validated database release is:
-
-```text
-v1.8.1
-```
-
-Build it into a new database:
-
-```bash
-./build/build_database.sh \
-    sanikadeshmukh3 \
-    Digital-Document-Signing-Portal \
-    v1.8.1 \
-    document_portal_final_demo
-```
-
-For final/release builds:
+For a final/release build, prefer:
 
 ```text
 ALLOW_DATABASE_RECREATE=NO
 ```
 
-should be used so an existing database is never silently replaced.
-
-A successful build must complete all object, data, audit-history, and smoke validations without error.
+and use a new target database rather than replacing a working demonstration database.
 
 ---
 
-## Scale Dataset
+# 10. Reproducible Tagged Build
 
-After a successful clean build, realistic scale data can be loaded with:
+The final tagged release is:
+
+```text
+v1.9.0
+```
+
+Example build:
+
+```bash
+./build/build_database.sh \
+    sanikadeshmukh3 \
+    Digital-Document-Signing-Portal \
+    v1.9.0 \
+    document_portal_final_scale
+```
+
+The build:
+
+1. retrieves the exact requested Git tag;
+2. verifies the tag resolves exactly to the checked-out commit;
+3. records the Git commit SHA;
+4. reads `database/schema_version.txt`;
+5. validates `database/manifest.txt`;
+6. executes required SQL in manifest order;
+7. applies/skips tracked schema migrations as appropriate;
+8. loads controlled reference/sample data;
+9. runs object/data validation and smoke tests;
+10. records build identity and status in `DatabaseBuild`.
+
+Expected final metadata:
+
+```text
+ReleaseTag    = v1.9.0
+SchemaVersion = 1.8.0
+BuildStatus   = SUCCEEDED
+```
+
+Example verification:
+
+```sql
+SELECT
+    BuildID,
+    SchemaVersion,
+    ReleaseTag,
+    CommitSHA,
+    BuildStatus
+FROM DatabaseBuild
+ORDER BY BuildID DESC
+LIMIT 1;
+```
+
+---
+
+# 11. Schema Versioning
+
+The project tracks database evolution at several levels.
+
+## Git release
+
+Example:
+
+```text
+v1.9.0
+```
+
+Versions the complete project/repository release.
+
+## Global schema version
+
+Stored in:
+
+```text
+database/schema_version.txt
+```
+
+Final value:
+
+```text
+1.8.0
+```
+
+## SchemaMigration
+
+Tracks individual database migrations already applied to a database instance.
+
+This allows upgrade builds to preserve an existing database and skip migrations that were already executed.
+
+## DatabaseObjectVersion
+
+Tracks the installed version/stamp of selected database objects.
+
+This is separate from temporal history:
+
+- schema/version tables track **database implementation evolution**
+- temporal history tracks **business-data evolution**
+
+---
+
+# 12. Scale Data Generation
+
+The scale generator is:
+
+```text
+database/04_seed/scale/generate_scale_data.py
+```
+
+The target database must already have been successfully built and seeded.
+
+## Dry run
 
 ```bash
 python database/04_seed/scale/generate_scale_data.py \
-    --database document_portal_final_demo \
-    --bundles 190
+    --database document_portal_final_scale \
+    --bundles 1000 \
+    --seed 42 \
+    --anchor-date 2026-12-07 \
+    --dry-run
 ```
 
-The final demonstration database was populated with:
+## Final committed scale load
 
-```text
-190 generated workflows
+```bash
+python database/04_seed/scale/generate_scale_data.py \
+    --database document_portal_final_scale \
+    --bundles 1000 \
+    --seed 42 \
+    --anchor-date 2026-12-07
 ```
 
-The generator is reproducible and produces a realistic mixture of:
+Important:
 
-### Workflow purposes
+- the generator runs its fixture construction transactionally;
+- generated rows use a reserved scale namespace;
+- the curated hand-written seed remains untouched;
+- committed `ApprovalDecision` and `Signature` rows are immutable;
+- after a successful committed scale load, **do not rerun the generator on that database**;
+- if a different committed scale fixture is required, rebuild a new database from the release tag and run the generator once.
 
-```text
-FULL_REVIEW_APPROVAL_SIGNATURE
-REVIEW
-APPROVAL
-SIGNATURE
-```
-
-Depending on purpose, a generated workflow contains between one and three steps.
-
-### Workflow outcomes
-
-```text
-ACTIVE
-COMPLETED
-REJECTED
-CANCELLED
-EXPIRED
-```
-
-Generated history spans an extended time range and includes multiple fictional organizations, varying completion durations, rejection rates, due dates, decisions, signatures, and audit events.
-
-The scale generator should be run **once** against the final demonstration database.
-
-Completed `Signature` and `ApprovalDecision` rows are intentionally immutable, so regenerating committed scale data requires a new clean database build.
-
----
-
-## Scale Verification
-
-Useful checks after scale generation include:
+## Verify generated workflow count
 
 ```sql
-SELECT COUNT(*) AS ScaleDocuments
-FROM Document
-WHERE Title LIKE 'SCALE-DOC-%';
-```
-
-```sql
-SELECT COUNT(*) AS ScaleWorkflows
+SELECT COUNT(*) AS ScaleWorkflowCount
 FROM Workflow w
 JOIN Document d
   ON d.DocumentID = w.DocumentID
 WHERE d.Title LIKE 'SCALE-DOC-%';
 ```
 
-The final scaled database should contain:
+Expected:
 
 ```text
-190 scale documents
-190 scale workflows
+1000
 ```
 
-Workflow step count varies because the generator includes both single-step and full three-step workflow purposes.
+## Verify total workflow count
 
-The final validated scale load produced workflows containing between:
-
-```text
-1 and 3 steps
+```sql
+SELECT COUNT(*) AS TotalWorkflowCount
+FROM Workflow;
 ```
 
-Additional final checks should confirm:
+## Verify lifecycle distribution
 
-```text
-no document has more than one CURRENT version
-no workflow participant has duplicate signatures
-no workflow participant has duplicate approval decisions
-audit history contains substantial scale data
-workflow and audit pagination operate correctly
+```sql
+SELECT
+    rd.Code AS WorkflowStatus,
+    COUNT(*) AS WorkflowCount
+FROM Workflow w
+JOIN ReferenceData rd
+  ON rd.ReferenceDataID = w.WorkflowStatusID
+WHERE rd.DomainName = 'WORKFLOW_STATUS'
+GROUP BY rd.Code
+ORDER BY rd.Code;
 ```
 
 ---
 
-## Application Service
+# 13. Operational Application
 
-Run the FastAPI application service from the project root:
+The GUI communicates with MySQL only through the FastAPI application service.
 
-```bash
-uvicorn app.main:app --reload
+The application layer provides:
+
+- dashboard metrics
+- workflow-grid filtering
+- dashboard drill-down
+- bounded page sizes
+- cursor/keyset pagination
+- workflow detail
+- current-user/persona selection for demonstration
+- workflow actions
+- metadata-driven controlled values
+- audit search
+- audit timeline
+- audit as-of snapshot
+
+The database remains the final enforcement layer for critical business invariants.
+
+---
+
+# 14. Defense in Depth
+
+Important rules are enforced across multiple layers where appropriate:
+
+```text
+GUI
+  -> application-service validation
+      -> parameterized SQL / controlled procedures
+          -> database constraints / procedures / triggers
 ```
 
-API documentation is available at:
+Examples include:
+
+- assignment/persona validation
+- workflow-state validation
+- ReferenceData domain enforcement
+- at-most-one `CURRENT` DocumentVersion
+- expiration-at-action-time validation
+- immutable approvals/signatures/audit evidence
+
+---
+
+# 15. Temporal Audit and Traceability
+
+The system uses both event-oriented and state-oriented auditing.
+
+## AuditLog
+
+Records meaningful business events such as workflow cancellation, approval, signature, and lifecycle operations.
+
+## Temporal History
+
+Core mutable entities have append-only history structures containing:
+
+- source-row values
+- `HistoryID`
+- `ValidFrom`
+- `ValidTo`
+- `ChangeType`
+- `ChangedByUserID`
+- `ChangedByDbLogin`
+
+The temporal model supports:
+
+```text
+INSERT
+UPDATE
+DELETE
+BASELINE
+```
+
+with `ValidTo IS NULL` identifying the current historical version.
+
+## Audit Grid
+
+`vw_AuditGrid` converts temporal row versions into attribute-level old/new changes.
+
+The GUI additionally supports:
+
+- audit filters
+- cursor-based bounded paging
+- record timeline
+- as-of snapshot
+
+---
+
+# 16. Pagination and Dynamic Filtering
+
+High-volume operational grids use server-side cursor/keyset pagination rather than loading the entire matching result set.
+
+The API enforces:
+
+- bounded page sizes
+- deterministic ordering
+- supported filter whitelists
+- parameterized values
+- stable next-page cursors
+
+This is used by both workflow and audit grids.
+
+Dynamic filtering allows supported field/value combinations while preventing arbitrary client-supplied SQL fields/operators.
+
+---
+
+# 17. Transactions, ACID, and Concurrency
+
+Important business actions use database transactions.
+
+Examples include:
+
+- workflow initiation
+- approval/signature/review completion
+- workflow progression
+- cancellation
+- expiration
+
+The implementation demonstrates:
+
+- **Atomicity**: multi-record business operations commit completely or roll back completely.
+- **Consistency**: database invariants must hold after every committed operation.
+- **Isolation / concurrency protection**: state rechecks, row locking where applicable, unique constraints, and immutable action records prevent conflicting duplicate completion.
+- **Durability**: committed workflow/action data remains persisted and becomes visible to subsequent analytical loads.
+
+The TX-02 rollback demonstration intentionally forces a downstream failure and verifies rollback of business state, audit data, and temporal-history changes.
+
+---
+
+# 18. Analytical / ETL Architecture
+
+The analytical layer is separate from the operational ODS.
+
+```text
+MySQL ODS
+    |
+    v
+Parquet landing
+    |
+    v
+DuckDB
+    |
+    v
+MySQL reporting database
+```
+
+The ETL pipeline supports:
+
+- initial/full snapshot behavior
+- incremental watermark extraction
+- overlap rereads
+- deduplication / loaded-audit tracking
+- ETL rejects
+- surrogate dimension keys
+- `-1` unknown/default dimension members
+- workflow and event facts
+- BI-ready aggregate refresh
+- reporting `DataAsOf`
+- reconciliation
+
+The persisted watermark is based on successful ETL runs and ODS `AuditLogID` progression.
+
+On the first run (`previous_watermark = 0`), the workflow fact snapshots all workflows.
+
+On later runs, changed workflows plus currently ACTIVE workflows are recalculated.
+
+---
+
+# 19. Warehouse / Reporting Configuration
+
+The warehouse environment must point to the same ODS being demonstrated.
+
+Example `warehouse/.env`:
+
+```text
+ODS_DB_HOST=127.0.0.1
+ODS_DB_PORT=3306
+ODS_DB_USER=root
+ODS_DB_PASSWORD=replace_with_local_secret
+ODS_DB_NAME=document_portal_final_scale
+
+ETL_DB_NAME=document_portal_etl
+REPORTING_DB_NAME=document_portal_reporting
+```
+
+Before a new analytical baseline is established, verify `ODS_DB_NAME` carefully. Running ETL against an older ODS will produce a valid but incorrect reporting baseline.
+
+---
+
+# 20. Rebaseline the Analytical Side
+
+A fresh analytical baseline is required after rebuilding/replacing the ODS with a new logical source dataset.
+
+Do **not** modify the final ODS when rebaselining analytics.
+
+Reset/recreate the analytical state:
+
+- ETL run/watermark state
+- loaded-audit/deduplication state
+- ETL reject state
+- surrogate-key state if rebuilding the ETL metadata database
+- old Parquet fact files
+- old DuckDB warehouse file
+- reporting aggregates
+
+The reporting refresh itself deletes and rebuilds the three reporting aggregate tables.
+
+The next ETL run must begin with:
+
+```text
+previous_watermark = 0
+```
+
+which causes a full workflow snapshot.
+
+A successful initial analytical load should display a watermark transition similar to:
+
+```text
+0 -> <current ODS AuditLogID>
+```
+
+After the load, reconcile ODS and reporting before performing an incremental demo.
+
+---
+
+# 21. Reporting Database
+
+The separate MySQL reporting database is:
+
+```text
+document_portal_reporting
+```
+
+It contains BI-ready aggregates such as:
+
+## Monthly workflow status
+
+```text
+rpt_monthly_workflow_status
+```
+
+Grain:
+
+```text
+ReportYear
+x ReportMonth
+x Organization
+x WorkflowStatus
+```
+
+## Quarterly workflow performance
+
+```text
+rpt_quarterly_workflow_performance
+```
+
+Grain includes:
+
+```text
+ReportYear
+x ReportQuarter
+x Organization
+x WorkflowPurpose
+```
+
+## Monthly event volume
+
+```text
+rpt_monthly_event_volume
+```
+
+Reporting output includes `DataAsOf` so consumers can see the freshness of the published analytical snapshot.
+
+---
+
+# 22. ODS / Reporting Reconciliation
+
+ODS status totals:
+
+```sql
+SELECT
+    rd.Code AS WorkflowStatus,
+    COUNT(*) AS WorkflowCount
+FROM Workflow w
+JOIN ReferenceData rd
+  ON rd.ReferenceDataID = w.WorkflowStatusID
+WHERE rd.DomainName = 'WORKFLOW_STATUS'
+GROUP BY rd.Code
+ORDER BY rd.Code;
+```
+
+Reporting rollup:
+
+```sql
+USE document_portal_reporting;
+
+SELECT
+    WorkflowStatus,
+    SUM(WorkflowCount) AS WorkflowCount
+FROM rpt_monthly_workflow_status
+GROUP BY WorkflowStatus
+ORDER BY WorkflowStatus;
+```
+
+Before beginning the incremental demo, the two should represent the same baseline.
+
+---
+
+# 23. Final Demo Runbook
+
+The demonstration SQL files are intentionally kept outside `database/manifest.txt`.
+
+They are presentation/test artifacts and should not execute during a normal reproducible build.
+
+## Part 1 — Operational Dashboard / Drill-down
+
+Run:
+
+```text
+database/06_demo_tests/150_part1_dashboard_drilldown_demo.sql
+```
+
+against the final ODS.
+
+This demonstrates:
+
+1. dashboard workflow metrics
+2. ACTIVE workflow count
+3. workflow-grid rows
+4. cursor/keyset boundary behavior
+5. workflow detail
+
+The GUI can then demonstrate:
+
+```text
+Dashboard
+  -> metric drill-down
+      -> filtered workflow grid
+          -> pagination
+              -> workflow detail
+```
+
+---
+
+# 24. Part 2 — ODS-to-Reporting Convergence Demo
+
+Before beginning, make sure:
+
+```text
+ODS reporting totals == reporting-database totals
+```
+
+The required order is:
+
+```text
+160 -> 165 -> incremental ETL -> 170
+```
+
+## Step 1 — Mutate the ODS
+
+Run:
+
+```text
+database/06_demo_tests/160_part2_intraday_ods_change_demo.sql
+```
+
+against the final ODS.
+
+This script selects one generated ACTIVE workflow and cancels it through the real controlled cancellation procedure.
+
+Expected ODS transition:
+
+```text
+ACTIVE      N     -> N - 1
+CANCELLED   M     -> M + 1
+```
+
+The script also displays audit evidence including:
+
+```text
+WorkflowStatus       ACTIVE -> CANCELLED
+CancellationReason   NULL   -> Final project intraday ETL demonstration
+CancellationDateTime NULL   -> <timestamp>
+StepStatus           ACTIVE -> CANCELLED
+AssignmentStatus     ACTIVE -> CANCELLED
+```
+
+At this point, **do not run ETL yet**.
+
+## Step 2 — Show reporting is still stale
+
+Run:
+
+```text
+database/06_demo_tests/165_part2_reporting_before_etl.sql
+```
+
+against:
+
+```text
+document_portal_reporting
+```
+
+Recommended lifecycle rollup:
+
+```sql
+SELECT
+    WorkflowStatus,
+    SUM(WorkflowCount) AS WorkflowCount
+FROM rpt_monthly_workflow_status
+GROUP BY WorkflowStatus
+ORDER BY WorkflowStatus;
+```
+
+Expected:
+
+```text
+ODS:
+ACTIVE      = N - 1
+CANCELLED   = M + 1
+
+Reporting:
+ACTIVE      = N
+CANCELLED   = M
+```
+
+`DataAsOf` should still show the timestamp from the previous successful ETL refresh.
+
+This intentionally demonstrates controlled reporting latency / eventual analytical convergence.
+
+## Step 3 — Run incremental ETL
+
+Run the warehouse ETL entry point normally.
+
+Because a successful baseline already exists, the previous watermark should now be nonzero.
+
+The incremental run:
+
+1. calculates an overlap-safe lower watermark;
+2. extracts new AuditLog events;
+3. excludes successfully loaded source events;
+4. rewrites changed workflow snapshots;
+5. recalculates ACTIVE workflows for time-based overdue state;
+6. refreshes DuckDB views;
+7. rebuilds reporting aggregates;
+8. advances the successful watermark;
+9. advances reporting `DataAsOf`.
+
+## Step 4 — Show reporting convergence
+
+Run:
+
+```text
+database/06_demo_tests/170_part2_reporting_after_etl.sql
+```
+
+against:
+
+```text
+document_portal_reporting
+```
+
+Expected:
+
+```text
+Reporting:
+ACTIVE      = N - 1
+CANCELLED   = M + 1
+```
+
+and:
+
+```text
+new DataAsOf > previous DataAsOf
+```
+
+The reporting layer has now converged to the operational change.
+
+---
+
+# 25. Schema-Versioning Demo
+
+Schema versioning can be shown briefly as engineering/reproducibility evidence.
+
+Example:
+
+```sql
+SELECT
+    BuildID,
+    SchemaVersion,
+    ReleaseTag,
+    CommitSHA,
+    BuildStatus
+FROM DatabaseBuild
+ORDER BY BuildID DESC
+LIMIT 1;
+```
+
+Then inspect applied migrations:
+
+```sql
+SELECT *
+FROM SchemaMigration
+ORDER BY 1 DESC
+LIMIT 15;
+```
+
+And selected object stamps:
+
+```sql
+SELECT
+    ObjectType,
+    ObjectName,
+    ObjectVersion,
+    StampedSchemaVersion,
+    StampMigrationVersion,
+    LastStampedDateTime
+FROM DatabaseObjectVersion
+ORDER BY ObjectType, ObjectName;
+```
+
+---
+
+# 26. Important Demo / Regression Tests
+
+The `database/06_demo_tests/` directory contains read-only demonstrations and controlled regression scenarios.
+
+Important final demonstrations include:
+
+```text
+150_part1_dashboard_drilldown_demo.sql
+160_part2_intraday_ods_change_demo.sql
+165_part2_reporting_before_etl.sql
+170_part2_reporting_after_etl.sql
+```
+
+Other important regression/demo coverage includes:
+
+- unauthorized action rejection
+- cancelled/expired workflow action rejection
+- forced transaction rollback
+- immutable AuditLog protection
+- immutable locked DocumentVersion protection
+- ReferenceData wrong-domain rejection
+- expiration-at-action-time guard
+- one-CURRENT DocumentVersion guard
+- temporal audit capture
+- audit timeline/as-of behavior
+- direct-DML invariant protection
+- pagination
+- ETL initial/incremental/rerun behavior
+
+Do not run destructive regression scripts against a frozen final demonstration database unless the script is explicitly intended for that database state.
+
+---
+
+# 27. Application Startup
+
+Start the FastAPI backend using the project's configured backend command.
+
+Confirm the backend is reachable before starting the demo.
+
+Typical FastAPI documentation endpoint:
 
 ```text
 http://127.0.0.1:8000/docs
 ```
 
-The service exposes APIs for:
+Start the React/Vite frontend using the project frontend environment and:
 
-- system health
-- indicator values
-- screen metadata
-- metadata validation
-- workflow listing/counting
-- dashboard metrics
-- workflow details
-- workflow actions
-- participant actions
-- audit search
-- audit snapshots
-
-The GUI communicates only with this service.
-
----
-
-## Validation and Demonstration
-
-The project includes automated build-time validation for:
-
-- required tables
-- keys and constraints
-- indexes
-- views
-- functions
-- procedures
-- triggers
-- database roles
-- indicator/reference-data integrity
-- business-state invariants
-- audit-history table/source alignment
-- audit capture integrity
-- append-only history protection
-- one-current-version integrity
-
-Separate demonstration tests cover success and failure scenarios such as:
-
-- workflow activation
-- role and assignment enforcement
-- predecessor enforcement
-- completed-action immutability
-- cancellation
-- expiration
-- document-version locking
-- one-current-version protection
-- rollback after a forced downstream failure
-- audit reconstruction
-
-The final clean database should not be used for destructive failure demonstrations after it has been scaled. Those tests should be run against disposable test databases.
-
----
-
-## Important Final Project Artifacts
-
-The final submission includes:
-
-```text
-README
-Functional Requirements Document (FRD)
-Technical Design Document (TDD)
-ODS ERD
-Warehouse / Reporting ERD or architecture model
-Testing Plan / test evidence
-Traceability Matrix
-final build evidence
+```bash
+npm run dev
 ```
 
-The documentation should correspond to the final implementation and should reference the validated database release where appropriate.
+The backend database configuration must point to the same final ODS used by the SQL demo.
 
 ---
 
-## Out of Scope
+# 28. Demo Safety / Final Baseline Rules
 
-The project intentionally does not implement:
+For the final scaled demonstration database:
 
-- production authentication or SSO
-- external identity providers
-- real document-file storage
-- document editing
-- email/SMS/push delivery
-- DocuSign or Adobe Sign integration
-- cryptographic digital signatures
-- certificate authorities or PKI
-- notarization
-- legal identity proofing
-- production confidential data
-- legal enforceability claims
-- enterprise records-retention/destruction services
+1. Build from exact tag `v1.9.0`.
+2. Verify `SchemaVersion = 1.8.0`.
+3. Run the 1,000-workflow scale generator once.
+4. Run validation/invariant checks.
+5. Point API/GUI to the final scaled ODS.
+6. Point warehouse ETL to the same ODS.
+7. Establish a fresh analytical baseline.
+8. Reconcile ODS and reporting.
+9. Freeze the baseline.
+10. During the presentation, perform only the intended demo mutation and incremental ETL.
 
-The project models and enforces the database, workflow, audit, and reporting behavior required for the course rather than attempting to reproduce a commercial e-signature platform.
+Keep a smaller known-good database such as `document_portal_final_demo` available as a fallback.
 
 ---
 
-## Repository
+# 29. Key Design Decisions
 
-```text
-sanikadeshmukh3/Digital-Document-Signing-Portal
+## Database as authoritative enforcement layer
+
+The GUI and API improve usability and reject invalid requests early, but critical invariants are also enforced in MySQL.
+
+## Normalized ODS vs analytical model
+
+The ODS is normalized for transactional integrity.
+
+The warehouse/reporting layer is shaped for historical scans, aggregation, and BI consumption.
+
+## Keyset pagination
+
+Large operational grids use stable cursor/keyset paging instead of loading full datasets or relying on large `OFFSET` scans.
+
+## Temporal audit + AuditLog
+
+`AuditLog` captures the business-event narrative.
+
+Temporal history captures complete record state over time.
+
+`vw_AuditGrid` converts temporal versions into human-readable old/new attribute changes.
+
+## Controlled analytical staleness
+
+The reporting database does not update in the same transaction as the ODS.
+
+Instead, `DataAsOf` exposes reporting freshness and the incremental ETL causes the analytical layer to converge safely after operational transactions commit.
+
+## Overlap-safe incremental ETL
+
+The pipeline intentionally rereads a bounded overlap near the previous watermark and uses loaded-audit/deduplication state to prevent duplicate analytical events.
+
+## Reproducibility
+
+An immutable Git tag, commit SHA, schema version, migration ledger, validation suite, fixed scale-data seed, and fixed scale anchor date allow the final environment to be recreated and audited.
+
+---
+
+# 30. Final Clean Reproduction Procedure
+
+A new evaluator can reproduce the final project state using the following sequence.
+
+## 1. Clone
+
+```bash
+git clone <repository-url>
+cd Digital-Document-Signing-Portal
 ```
 
-Validated database release:
+## 2. Configure Python
 
-```text
-v1.8.1
+```bash
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
 ```
 
-Planned complete submission release after documentation finalization:
+## 3. Configure build credentials
+
+```bash
+cp build/config.example.env build/.env
+```
+
+Populate local MySQL credentials without committing secrets.
+
+## 4. Build final release
+
+```bash
+./build/build_database.sh \
+    sanikadeshmukh3 \
+    Digital-Document-Signing-Portal \
+    v1.9.0 \
+    document_portal_final_scale
+```
+
+## 5. Dry-run scale fixture
+
+```bash
+python database/04_seed/scale/generate_scale_data.py \
+    --database document_portal_final_scale \
+    --bundles 1000 \
+    --seed 42 \
+    --anchor-date 2026-12-07 \
+    --dry-run
+```
+
+## 6. Commit scale fixture once
+
+```bash
+python database/04_seed/scale/generate_scale_data.py \
+    --database document_portal_final_scale \
+    --bundles 1000 \
+    --seed 42 \
+    --anchor-date 2026-12-07
+```
+
+## 7. Verify scale baseline
+
+```sql
+SELECT COUNT(*)
+FROM Workflow w
+JOIN Document d
+  ON d.DocumentID = w.DocumentID
+WHERE d.Title LIKE 'SCALE-DOC-%';
+```
+
+Expected generated scale workflows:
 
 ```text
-v1.9.0
+1000
+```
+
+## 8. Configure warehouse
+
+Set:
+
+```text
+ODS_DB_NAME=document_portal_final_scale
+ETL_DB_NAME=document_portal_etl
+REPORTING_DB_NAME=document_portal_reporting
+```
+
+## 9. Establish fresh analytical baseline
+
+Reset/recreate old analytical artifacts and ETL watermark state, then run the ETL once so:
+
+```text
+previous_watermark = 0
+```
+
+The first run snapshots all workflows.
+
+## 10. Reconcile
+
+Confirm ODS lifecycle totals match the reporting rollup.
+
+## 11. Freeze baseline
+
+Do not rerun the committed scale generator.
+
+Use the frozen database for GUI demonstration and the controlled Part 2 convergence demo.
+
+---
+
+# 31. Final Presentation Flow
+
+Recommended presentation sequence:
+
+```text
+1. Build/release identity
+   v1.9.0 / schema 1.8.0
+
+2. Operational GUI
+   dashboard -> drill-down -> paged workflow grid -> detail
+
+3. Audit GUI
+   filter -> attribute changes -> timeline -> as-of snapshot
+
+4. Part 1 SQL demonstration
+   150_part1_dashboard_drilldown_demo.sql
+
+5. Part 2 convergence
+   160
+   -> 165
+   -> incremental ETL
+   -> 170
+
+6. Brief engineering proof
+   schema migration/build identity
+```
+
+The main Part 2 story is:
+
+```text
+ODS changes immediately
+        ↓
+reporting remains on its previous DataAsOf snapshot
+        ↓
+incremental ETL propagates the change
+        ↓
+reporting converges to the new ODS state
+```
+
+---
+
+# 32. Project Documentation
+
+Final project documentation includes:
+
+- Functional Requirements Document (FRD)
+- Technical Design Document (TDD)
+- ERD
+- README
+- build/release evidence
+- validation and regression evidence
+- operational demo scripts
+- analytical/reporting demo scripts
+
+The final FRD reflects the implemented application service, GUI, temporal audit, pagination, data warehouse, incremental ETL, reporting, resilience, and traceability requirements.
+
+---
+
+# 33. Summary
+
+The final project demonstrates more than CRUD operations. It combines:
+
+- normalized relational modeling
+- strong referential/business-rule integrity
+- controlled workflow state transitions
+- authorization/persona validation
+- transactional rollback
+- concurrency protection
+- temporal auditability
+- append-only evidence
+- keyset pagination
+- metadata-driven application behavior
+- reproducible schema evolution
+- scalable synthetic data
+- separate analytical processing
+- resilient incremental ETL
+- dimensional/fact modeling
+- reporting freshness and reconciliation
+- full-stack operational demonstration
+
+Final release:
+
+```text
+Git tag:         v1.9.0
+Schema version:  1.8.0
+Scale workflows: 1,000 generated workflow bundles
 ```
