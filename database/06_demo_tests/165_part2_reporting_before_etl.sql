@@ -74,12 +74,25 @@ FROM rpt_monthly_workflow_status;
 -- ============================================================
 
 SELECT
-    'STEP 3 - Workflow status aggregate BEFORE ETL' AS '';
+    'STEP 3A - Detailed monthly/org reporting grain' AS '';
 
 SELECT
+    ReportYear,
+    ReportMonth,
+    Organization,
     WorkflowStatus,
     WorkflowCount
 FROM rpt_monthly_workflow_status
+ORDER BY ReportYear, ReportMonth, Organization, WorkflowStatus;
+
+SELECT
+    'STEP 3B - Rolled-up lifecycle totals for ODS comparison' AS '';
+
+SELECT
+    WorkflowStatus,
+    SUM(WorkflowCount) AS WorkflowCount
+FROM rpt_monthly_workflow_status
+GROUP BY WorkflowStatus
 ORDER BY WorkflowStatus;
 
 

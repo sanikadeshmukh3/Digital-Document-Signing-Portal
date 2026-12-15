@@ -53,6 +53,7 @@ SELECT
     WorkflowStatus,
     WorkflowCount
 FROM rpt_monthly_workflow_status
+GROUP BY WorkflowStatus
 ORDER BY WorkflowStatus;
 
 
